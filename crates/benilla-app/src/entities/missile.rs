@@ -59,6 +59,7 @@ use crate::creature_anim::{
     GroundList, MissileSpawn,
 };
 use benilla_assets::m2_url;
+use benilla_world::particles::OwnerLoss;
 
 use super::equipment::ItemDisplays;
 use super::spell_fx::{attach_effect_visuals, ensure_model, EffectHost, FxMaterials, SpellFx};
@@ -759,8 +760,12 @@ pub(super) fn attach_missile_models(
             dm,
             time.elapsed_secs(),
             false, // a missile's flat quads are geometry, never ground decals
-            // A free world model: its trail stays world-frozen and its pool finishes in place.
-            EffectHost::default(),
+            // A free world model, closed by the missile's teardown `0x61cd70` (`0x61cd8e`), whose
+            // destructor deletes its emitters outright (`0x70e3b1`).
+            EffectHost {
+                parent: None,
+                on_owner_loss: OwnerLoss::Free,
+            },
             // A `CMissile`, not a `CEffect`: no kit stage and no Birth/Hold/Decay, one sequence.
             None,
             &mut FxMaterials {
@@ -1191,6 +1196,66 @@ mod tests {
         let mut app = app();
         app.add_systems(Update, move_missiles.after(spawn_missiles));
         app
+    }
+
+    /// The arrival closes the flight model (`0x61cd8e` → `0x7103a0`), whose destructor deletes its
+    /// emitters outright (`0x70e3b1`): the cloud goes with the missile, never ageing out behind it.
+    #[test]
+    fn an_arriving_missile_takes_its_particles_with_it() {
+        use benilla_world::particles::ParticleEmitter;
+
+        const MODEL: &str = "Spells\\Fireball_Missile_Low.mdx";
+        let mut app = flying_app();
+        app.init_asset::<benilla_assets::M2Model>()
+            .init_asset::<benilla_assets::materials::WowModelMaterial>()
+            .init_asset::<bevy::mesh::skinning::SkinnedMeshInverseBindposes>()
+            .init_resource::<super::super::spell_fx::FxTintAnims>()
+            .init_resource::<benilla_world::doodad_anim::UvAnimMaterials>()
+            .init_resource::<benilla_world::mat_anim_table::MatAnimTable>()
+            .init_resource::<benilla_world::rig_palette::RigPalettes>()
+            .add_systems(
+                Update,
+                attach_missile_models
+                    .after(spawn_missiles)
+                    .before(move_missiles),
+            );
+        app.world_mut().resource_mut::<SpellFx>().models.insert(
+            MODEL.into(),
+            DisplayModel {
+                parts: Some(Vec::new()),
+                emitters: vec![benilla_assets::ModelEmitter {
+                    def: benilla_world::testing::plain_particle_def(),
+                    texture: Some(Handle::default()),
+                    bone_pivot: [0.0; 3],
+                    billboard: None,
+                    recursion: None,
+                    geometry: None,
+                    owner_reach: 0.0,
+                    water_bound: (Vec3::ZERO, 0.0),
+                    idle_seq: 0,
+                }],
+                ..super::super::display::empty_shell()
+            },
+        );
+        let caster = caster(&mut app, Vec3::ZERO);
+        app.world_mut().write_message(MissileSpawn {
+            path: Some(MODEL.into()),
+            ..ground_go(caster, Vec3::new(SPEED, 0.0, 0.0))
+        });
+        step(&mut app, 0.0);
+        step(&mut app, 0.5);
+        assert_eq!(missiles(&mut app).len(), 1, "in flight");
+        let emitters = |app: &mut App| -> Vec<OwnerLoss> {
+            app.world_mut()
+                .query::<&ParticleEmitter>()
+                .iter(app.world())
+                .map(|e| e.on_owner_loss())
+                .collect()
+        };
+        assert_eq!(emitters(&mut app).len(), 1, "the model's one emitter");
+        step(&mut app, 0.6);
+        assert!(missiles(&mut app).is_empty(), "landed");
+        assert_eq!(emitters(&mut app), [OwnerLoss::Free], "freed, not drained");
     }
 
     fn drain<M: Message>(app: &mut App) -> Vec<M> {

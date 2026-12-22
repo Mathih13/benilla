@@ -197,11 +197,11 @@ impl ChildEmitter {
 /// What a live pool does when its owner entity goes away, which only the spawn site knows.
 #[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
 pub enum OwnerLoss {
-    /// The owner model was destroyed (an item replaced, a unit streamed out): free the pool with
-    /// it, as the reference frees a model's emitters at its dtor (`0x70e313`).
+    /// The owner model was destroyed (an item replaced, a unit streamed out, a missile landed):
+    /// free the pool with it, as the reference frees a model's emitters at its dtor (`0x70e313`).
     Free,
-    /// The effect ended (a missile impacted): stop emitting and let the pool age out in place, as
-    /// the reference's model outlives its draining emitters.
+    /// The effect ended (`0x6203e0`): stop emitting and let the pool age out in place, as the
+    /// reference's hidden model outlives its draining emitters.
     #[default]
     Drain,
 }

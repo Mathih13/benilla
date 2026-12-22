@@ -652,7 +652,7 @@ pub(super) fn simulate_particles(
                         }
                         OwnerLoss::Drain => {
                             *draining = true;
-                            // The pool lives out its lifespans in place, like a missile's impact.
+                            // The pool lives out its lifespans in place, like an ended spell effect's.
                             if !particles.is_empty() {
                                 debug!(
                                     "fx orphan: emitter {entity} ({}) lost its owner with {} \

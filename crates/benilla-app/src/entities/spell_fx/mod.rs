@@ -152,11 +152,24 @@ fn fx_part_material(
     handle
 }
 
-/// Where an effect-model instance sits in the client's model graph.
+/// Where an effect-model instance sits in the client's model graph, and how it leaves it.
 #[derive(Clone, Copy, Default)]
 pub(crate) struct EffectHost {
     /// The model this instance is chained to ([`benilla_world::model_fade::ParentModel`]), if any.
     pub parent: Option<Entity>,
+    /// What the emitters do when the instance goes: [`particles::OwnerLoss::Free`] where the
+    /// reference closes the model, `Drain` where it ends the effect and lets the cloud finish.
+    pub on_owner_loss: particles::OwnerLoss,
+}
+
+impl EffectHost {
+    /// Chained onto `parent`, and freed with it (the model destructor `0x70e170`).
+    pub(crate) fn on(parent: Entity) -> Self {
+        Self {
+            parent: Some(parent),
+            on_owner_loss: particles::OwnerLoss::Free,
+        }
+    }
 }
 
 /// Attach one effect model's visuals to `root`, for every effect consumer. Part meshes go unculled,
@@ -185,12 +198,6 @@ pub(crate) fn attach_effect_visuals(
             .entity(root)
             .insert(benilla_world::model_fade::ParentModel(parent));
     }
-    // Freed with the host model (the reference's destructor); a free-standing missile drains.
-    let on_owner_loss = if host.parent.is_some() {
-        benilla_world::particles::OwnerLoss::Free
-    } else {
-        benilla_world::particles::OwnerLoss::Drain
-    };
     let is_ground_decal = |part: &EntityPart| ground_anchor && part.ground_quad.is_some();
     let part_materials: Vec<Handle<WowModelMaterial>> = parts
         .iter()
@@ -368,7 +375,7 @@ pub(crate) fn attach_effect_visuals(
                 owner: Some(owner),
                 // The cloud sorts at the instance root; the bone only places births.
                 anchor: Some(root),
-                on_owner_loss,
+                on_owner_loss: host.on_owner_loss,
                 // The particles' model is this instance, whose chain carries the host's fade.
                 alpha: Some(root),
                 // Every `Spells\` emitter sets the unlit bit; a lit one would take the scene light.
@@ -963,7 +970,7 @@ pub(super) fn attach_spell_fx(
                 now,
                 ground_anchor,
                 // Chained to the unit: it fades and is freed with the body.
-                EffectHost { parent: Some(unit) },
+                EffectHost::on(unit),
                 // A kit effect is a `CEffect`: it runs the stage's lifecycle.
                 Some(inst.stage),
                 &mut FxMaterials {
