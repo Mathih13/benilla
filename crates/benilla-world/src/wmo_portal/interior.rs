@@ -102,6 +102,11 @@ pub(crate) const POSITION_PROBE_LIFT: f32 = 0.1;
 #[derive(Resource, Default, Clone, Copy, PartialEq, Eq)]
 pub struct CurrentAreaInterior(pub Option<WmoInteriorKeys>);
 
+/// The room [`CurrentAreaInterior`] names, as a placement and a group of it: the group record the
+/// down-ray attach hung on the node, which `0x670540` → `0x69db30` → `0x69d4f0` reads back.
+#[derive(Resource, Default, Clone, Copy, PartialEq, Eq)]
+pub struct PlayerAreaRoom(pub Option<WmoRoom>);
+
 /// The group flag `0x6706f0` answers by once the entity's indoors bit is set (`0x670735`).
 const GROUP_OUTDOORS_FOR_SPELLS: u32 = 0x8000;
 
@@ -144,17 +149,18 @@ impl EntityOutdoors<'_, '_> {
     }
 }
 
-/// Track [`CurrentAreaInterior`]: the faces-only down-ray from the player's position, its one
-/// nearest hit across every placed building ([`nearest_claim`], `0x6a8840`), indoors when that hit's
-/// group is not exterior; the camera stands in before login.
+/// Track [`CurrentAreaInterior`] and [`PlayerAreaRoom`]: the faces-only down-ray from the player's
+/// position, its one nearest hit across every placed building ([`nearest_claim`], `0x6a8840`),
+/// indoors when that hit's group is not exterior; the camera stands in before login.
 pub(super) fn track_area_interior(
     wmos: Res<Assets<WmoModel>>,
     viewer: Res<crate::view::Viewer>,
     cam: Query<&GlobalTransform, With<WorldCamera>>,
-    instances: Query<&WmoPortalInstance>,
+    instances: Query<(Entity, &WmoPortalInstance)>,
     streamer: Res<TerrainStreamer>,
     adt_tiles: Res<Assets<AdtTile>>,
     mut current: ResMut<CurrentAreaInterior>,
+    mut room: ResMut<PlayerAreaRoom>,
 ) {
     // Cast from the position, lifted only for float safety, as the client does (`0x6a8a20`).
     let eye_world = if let Some(body) = viewer.at {
@@ -164,10 +170,10 @@ pub(super) fn track_area_interior(
     } else {
         return;
     };
-    let placements: Vec<((), &WmoPortalInstance)> = instances.iter().map(|i| ((), i)).collect();
+    let placements: Vec<(Entity, &WmoPortalInstance)> = instances.iter().collect();
     // The zone-text law is `0x8` alone: a `0x40`-only street group is indoors for naming
     // (`[node+0x90]` bit 0 is set before the `0x40` test).
-    let found = nearest_claim(
+    let claim = nearest_claim(
         &wmos,
         &placements,
         &streamer,
@@ -176,8 +182,8 @@ pub(super) fn track_area_interior(
         LightAttach::DownRay,
         EXTERIOR,
     )
-    .filter(|(claim, ..)| !claim.outdoor)
-    .map(|(claim, model, inst, ..)| WmoInteriorKeys {
+    .filter(|(claim, ..)| !claim.outdoor);
+    let found = claim.map(|(claim, model, inst, ..)| WmoInteriorKeys {
         wmo_id: model.wmo_id,
         name_set: u32::from(inst.name_set),
         group_area_id: model
@@ -185,8 +191,16 @@ pub(super) fn track_area_interior(
             .get(claim.group)
             .map_or(0, |g| g.area_table_id),
     });
+    // The same hit as a placement and group: the one record the indoor bit and the room come from.
+    let found_room = claim.map(|(claim, _, _, _, instance)| WmoRoom {
+        instance,
+        group: claim.group as u16,
+    });
     if current.0 != found {
         current.0 = found;
+    }
+    if room.0 != found_room {
+        room.0 = found_room;
     }
 }
 
@@ -961,6 +975,7 @@ mod tests {
         world.init_resource::<CurrentAreaInterior>();
         world.init_resource::<CurrentWmoInterior>();
         world.init_resource::<PlayerWmoRoom>();
+        world.init_resource::<PlayerAreaRoom>();
         world.insert_resource(crate::view::Viewer {
             at: Some(wow_to_bevy([0.0, 0.0, 0.0])),
             ..Default::default()
@@ -1008,14 +1023,39 @@ mod tests {
     /// `0x6a8840` keeps one fraction across every map object and group and replaces it only with
     /// a strictly smaller one (`0x6a89a3`/`0x6a89aa`), and the camera's probe `0x6be250` shares one
     /// across instances: the nearest floor under the player names the building, whichever comes
-    /// first in iteration. The far floor's building is placed first.
+    /// first in iteration.
     #[test]
     fn the_nearest_building_under_the_player_claims_it() {
-        let (mut world, _) = trackers_world(vec![
-            floor_model(11, -5.0, 0, 101),
-            floor_model(22, -1.0, 0, 202),
-        ]);
-        assert_eq!(track(&mut world), (keys(22, 202), keys(22, 202)));
+        let far = || floor_model(11, -5.0, 0, 101);
+        let near = || floor_model(22, -1.0, 0, 202);
+        for (models, nearest) in [(vec![far(), near()], 1), (vec![near(), far()], 0)] {
+            let (mut world, placed) = trackers_world(models);
+            assert_eq!(track(&mut world), (keys(22, 202), keys(22, 202)));
+            let room = world.resource::<PlayerWmoRoom>().0.expect("a render room");
+            assert_eq!((room.instance, room.group), (placed[nearest], 0));
+            let room = world.resource::<PlayerAreaRoom>().0.expect("an area room");
+            assert_eq!((room.instance, room.group), (placed[nearest], 0));
+        }
+    }
+
+    /// The area room is the down-ray attach's own hit from the feet (`0x6a8a20`), which
+    /// `0x670540` → `0x69d4f0` reads back, not the render seed's from 1.7 yd up: a face between the
+    /// two origins over a lower building splits them, and the area room keeps the lower one.
+    #[test]
+    fn the_area_room_is_the_feet_claim_not_the_render_seeds() {
+        let lower = || floor_model(11, -1.0, 0, 101);
+        let ledge = || floor_model(22, 1.0, 0, 202);
+        for (models, lower_at, ledge_at) in [
+            (vec![lower(), ledge()], 0, 1),
+            (vec![ledge(), lower()], 1, 0),
+        ] {
+            let (mut world, placed) = trackers_world(models);
+            assert_eq!(track(&mut world), (keys(11, 101), keys(22, 202)));
+            let render = world.resource::<PlayerWmoRoom>().0.expect("a render room");
+            assert_eq!(render.instance, placed[ledge_at]);
+            let room = world.resource::<PlayerAreaRoom>().0.expect("an area room");
+            assert_eq!((room.instance, room.group), (placed[lower_at], 0));
+        }
     }
 
     /// `0x6be250` races each instance's portal leg against the best fraction across every
@@ -1086,6 +1126,7 @@ mod tests {
             floor_model(22, -1.0, EXTERIOR, 202),
         ]);
         assert_eq!(track(&mut world), (None, None));
+        assert_eq!(world.resource::<PlayerAreaRoom>().0, None);
     }
 
     /// The trace tests every map object, whatever its `MOHD.wmoID`: a nearer building with id 0

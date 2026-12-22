@@ -36,9 +36,7 @@ use crate::player::Player;
 use crate::ui_pass::{UiQuad, UiQuadAppend, UiQuadMask, UiQuads, UvRect};
 use benilla_assets::MapCatalogRes;
 use benilla_assets::{AssetSet, LockRecover, LooseOpen, WorldAssets};
-use benilla_world::wmo_portal::{
-    down_ray_seeds, terrain_z_local, WmoPortalInstance, INTERIOR_PROBE_HEIGHT,
-};
+use benilla_world::wmo_portal::WmoPortalInstance;
 use benilla_world::world_map::CurrentMap;
 
 /// Yards per ADT tile.
@@ -314,11 +312,11 @@ fn setup_minimap(
 /// WMO the player is in, or `None` for terrain. Indoors the reference draws the building's own
 /// tiles and no terrain, and the same flag (`0xceaa60`) picks the zoom index.
 ///
-/// The gate is the reference's indoor byte (`0xbc8300`), the CGLight node's down-ray bit
-/// `[node+0x90] & 1` (`0x670547`): the nearest face within 1000 yd straight down, terrain racing
-/// and the WMO winning ties, belongs to a group without MOGP `0x8`. That is the zone-text claim
-/// `CurrentAreaInterior`, read through `world.area_interior()`; [`down_ray_seeds`] only supplies
-/// the flood seed once the gate says indoors.
+/// The gate and the room are one claim, the player's light node (`0x6d94c7` → `0x670540`): its
+/// indoor bit `[node+0x90] & 1`, then the group record `0x69db30` → `0x69d4f0` reads off it, both
+/// set by the down-ray attach `0x6a8a20` from its nearest hit across every placement. That is
+/// `CurrentAreaInterior` and its room, read through `world.area_room()`: buildings stack, as a
+/// tunnel does over a cave, and the nearest floor under the feet names the one drawn.
 fn minimap_interior<'a>(
     player: &Player,
     instances: &Query<(Entity, &WmoPortalInstance)>,
@@ -326,26 +324,25 @@ fn minimap_interior<'a>(
     world: &benilla_world::world_point::WorldPoint,
     asset_server: &AssetServer,
 ) -> Option<(Entity, Affine3A, &'a WmoModel, String, usize)> {
-    if !player.active || player.detached || world.area_interior().is_none() {
+    if !player.active || player.detached {
         return None;
     }
-    let eye = player.pos + Vec3::Y * INTERIOR_PROBE_HEIGHT;
-    // The down-ray races the terrain, as the zone tracker does: grass above a mine is not in it.
-    let terrain = world.terrain_height_under(eye);
-    instances.iter().find_map(|(entity, inst)| {
-        let model = wmos.get(&inst.handle)?;
-        if model.wmo_id == 0 {
-            return None;
-        }
-        let local_from_world = inst.world_from_local.inverse();
-        let eye_local = bevy_to_wow(local_from_world.transform_point3(eye));
-        let terrain_local = terrain.map(|z| terrain_z_local(&local_from_world, eye, z));
-        let in_group = down_ray_seeds(model, eye_local, terrain_local).in_group?;
-        let stem = asset_server
-            .get_path(inst.handle.id())
-            .and_then(|p| wmo_minimap_stem(&p.path().to_string_lossy()))?;
-        Some((entity, inst.world_from_local, model, stem, in_group))
-    })
+    let room = world.area_room()?;
+    let (entity, inst) = instances.get(room.instance).ok()?;
+    let model = wmos.get(&inst.handle)?;
+    if model.wmo_id == 0 {
+        return None;
+    }
+    let stem = asset_server
+        .get_path(inst.handle.id())
+        .and_then(|p| wmo_minimap_stem(&p.path().to_string_lossy()))?;
+    Some((
+        entity,
+        inst.world_from_local,
+        model,
+        stem,
+        usize::from(room.group),
+    ))
 }
 
 /// Fill the widget hole: the tiles masked to the circle, then the landmark icons and the dots, at
@@ -1292,5 +1289,78 @@ mod tests {
     fn pitch_black_light_still_tints_partway_to_white() {
         // The +96 luma floor keeps the map dimly visible with no light: 0.75·(0+1·0.375) ≈ 0.28.
         approx(minimap_day_tint([0.0; 3], [0.0; 3]), [0.281; 3]);
+    }
+}
+
+#[cfg(test)]
+mod interior_claim_tests {
+    use super::*;
+    use benilla_world::wmo_portal::{PlayerAreaRoom, PlayerWmoRoom, WmoRoom};
+
+    /// `0x6d94c7` → `0x670540` reads the room off the light node the feet's down-ray filled
+    /// (`0x6a8a20`): where the render seed's room differs, the minimap draws the area room's
+    /// building and seeds its flood from that room's group.
+    #[test]
+    fn the_minimap_draws_the_area_room_not_the_render_room() {
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, bevy::asset::AssetPlugin::default()))
+            .init_asset::<WmoModel>();
+        let world = app.world_mut();
+        benilla_world::world_point::init_world_point_resources(world);
+        let mut player = Player::default();
+        player.active = true;
+        world.insert_resource(player);
+        let server = world.resource::<AssetServer>().clone();
+        let place = |world: &mut World, path: &'static str, wmo_id: u32| {
+            let handle: Handle<WmoModel> = server.load(path);
+            world
+                .resource_mut::<Assets<WmoModel>>()
+                .insert(
+                    handle.id(),
+                    WmoModel {
+                        wmo_id,
+                        ..Default::default()
+                    },
+                )
+                .expect("a placeholder asset");
+            world
+                .spawn(WmoPortalInstance {
+                    handle,
+                    world_from_local: Affine3A::IDENTITY,
+                    name_set: 0,
+                    visible: vec![true; 3],
+                    interior_fog: vec![false; 3],
+                    flooded: vec![None; 3],
+                })
+                .id()
+        };
+        let cave = place(world, "World/wmo/test/cave.wmo", 11);
+        let tunnel = place(world, "World/wmo/test/tunnel.wmo", 22);
+        world.insert_resource(PlayerWmoRoom(Some(WmoRoom {
+            instance: tunnel,
+            group: 1,
+        })));
+        world.insert_resource(PlayerAreaRoom(Some(WmoRoom {
+            instance: cave,
+            group: 2,
+        })));
+        let drawn = |world: &mut World| {
+            world
+                .run_system_cached(
+                    |player: Res<Player>,
+                     instances: Query<(Entity, &WmoPortalInstance)>,
+                     wmos: Res<Assets<WmoModel>>,
+                     world: benilla_world::world_point::WorldPoint,
+                     server: Res<AssetServer>| {
+                        minimap_interior(&player, &instances, &wmos, &world, &server)
+                            .map(|(entity, _, _, stem, group)| (entity, stem, group))
+                    },
+                )
+                .expect("the claim runs")
+        };
+        assert_eq!(drawn(world), Some((cave, "wmo\\test\\cave".to_string(), 2)));
+        // The area claim outdoors leaves the minimap on the terrain, whatever the render room says.
+        world.insert_resource(PlayerAreaRoom(None));
+        assert_eq!(drawn(world), None);
     }
 }

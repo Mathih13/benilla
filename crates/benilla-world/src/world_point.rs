@@ -14,7 +14,8 @@ use crate::liquid::{
 use crate::surface::SurfaceUnderfoot;
 use crate::terrain_stream::CurrentArea;
 use crate::wmo_portal::{
-    CameraInteriorClaim, CurrentAreaInterior, CurrentWmoInterior, PlayerWmoRoom, UnitWmoRoom,
+    CameraInteriorClaim, CurrentAreaInterior, CurrentWmoInterior, PlayerAreaRoom, PlayerWmoRoom,
+    UnitWmoRoom,
 };
 
 /// Whose question it is: inside a building only that placement's MLIQ answers, outdoors only the
@@ -111,6 +112,7 @@ pub struct WorldPoint<'w, 's> {
     area: Res<'w, CurrentArea>,
     interior: Res<'w, CurrentWmoInterior>,
     area_interior: Res<'w, CurrentAreaInterior>,
+    area_room: Res<'w, PlayerAreaRoom>,
     wmo_areas: Option<Res<'w, crate::wmo_portal::WmoAreas>>,
     /// Whether [`CurrentArea`] has caught up with the live body (`focus.body_settled()`).
     focus: Res<'w, crate::terrain_stream::ViewFocus>,
@@ -130,6 +132,7 @@ pub fn init_world_point_resources(world: &mut bevy::prelude::World) {
     world.init_resource::<CurrentArea>();
     world.init_resource::<CurrentWmoInterior>();
     world.init_resource::<CurrentAreaInterior>();
+    world.init_resource::<PlayerAreaRoom>();
     world.init_resource::<crate::terrain_stream::ViewFocus>();
 }
 
@@ -299,6 +302,13 @@ impl WorldPoint<'_, '_> {
     /// (`0x6a87f0`), so a doorway portal under the eye does not count.
     pub fn area_interior(&self) -> Option<crate::wmo_portal::WmoInteriorKeys> {
         self.area_interior.0
+    }
+
+    /// The room [`Self::area_interior`] names, as a placement and a group of it: the group record
+    /// `0x670540` → `0x69db30` → `0x69d4f0` reads off the player's light node, which the down-ray
+    /// attach `0x6a8a20` filled with its nearest hit. `None` outdoors.
+    pub fn area_room(&self) -> Option<crate::wmo_portal::WmoRoom> {
+        self.area_room.0
     }
 
     /// The nearest wet point to `wow` within `radius` for each liquid sound class (`nibble & 3`),
