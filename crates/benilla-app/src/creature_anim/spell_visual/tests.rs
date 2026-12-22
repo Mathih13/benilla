@@ -3250,6 +3250,61 @@ fn a_travelling_spell_without_a_missile_or_ammo_flies_nothing() {
     }
 }
 
+/// The launcher marks a missile to stick (`0x60a4ec`-`0x60a509`) for a spell with `Attributes &
+/// 0x2` whose caster has a bow, a thrown weapon or a crossbow in the ranged slot (`0x60a710`).
+#[test]
+fn only_a_ranged_spell_from_a_bow_thrown_weapon_or_crossbow_sticks() {
+    const SHOT: u32 = 17483;
+    const SHOT_VISUAL: u32 = 900;
+    for (attributes, ranged, sticks) in [
+        (0x2, Some((2, 2)), true),   // bow
+        (0x2, Some((2, 16)), true),  // thrown
+        (0x2, Some((2, 18)), true),  // crossbow
+        (0x2, Some((2, 3)), false),  // gun
+        (0x2, Some((2, 19)), false), // wand
+        (0x2, Some((4, 2)), false),  // no weapon
+        (0x2, None, false),
+        (0, Some((2, 2)), false), // a spell that does not use the bow
+    ] {
+        let mut app = app();
+        app.insert_resource(SpellVisuals(SpellVisualCatalog::from_tables(
+            HashMap::from([(SHOT_VISUAL, VisualStages::default())]),
+            HashMap::new(),
+        )));
+        app.insert_resource(crate::ui_action::Spells {
+            catalog: SpellCatalog::from_displays(HashMap::from([(
+                SHOT,
+                SpellDisplay {
+                    visual: SHOT_VISUAL,
+                    speed: 24.0,
+                    attributes,
+                    ..Default::default()
+                },
+            )])),
+            ..crate::ui_action::Spells::empty_for_tests()
+        });
+        let wielded = crate::creature_anim::Wielded {
+            ranged,
+            ..Default::default()
+        };
+        let caster = app.world_mut().spawn(wielded).id();
+        let target = app.world_mut().spawn_empty().id();
+        let mut go = launcher_go(0x2, vec![target], Vec::new(), None);
+        go.caster = Some(caster);
+        go.spell_id = SHOT;
+        go.ammo_display_id = Some(5996);
+        app.world_mut().write_message(go);
+        app.update();
+        let spawns: Vec<_> = app
+            .world_mut()
+            .resource_mut::<Messages<MissileSpawn>>()
+            .drain()
+            .map(|m| m.sticks)
+            .collect();
+        assert_eq!(spawns, [sticks], "attributes {attributes:#x}, {ranged:?}");
+    }
+}
+
 /// A recast of a running channel (Fishing over its own bobber): the server fails the old cast
 /// (`SMSG_SPELL_FAILED_OTHER`) and starts the new one inside one update, so `UNIT_CHANNEL_SPELL`
 /// reads the same spell on both sides. The failure's `0x614150(spell, 0)` spares the channel kit's

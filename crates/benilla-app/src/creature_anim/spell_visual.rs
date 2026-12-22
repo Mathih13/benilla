@@ -300,6 +300,9 @@ pub(crate) struct MissileSpawn {
     /// Launch at the cast animation's release event (`0x5ffbd0` → `0x60c940`), not at GO; the
     /// reference launches at GO only when the cast kit plays no body animation (`0x6e7a70`).
     pub(crate) awaits_release: bool,
+    /// A ranged spell from a bow, crossbow or thrown weapon (`CMissile+0x38` bit 0x4, `0x60a509`):
+    /// its hit sticks in the target.
+    pub(crate) sticks: bool,
 }
 
 /// Load `SpellVisual.dbc` and `SpellVisualKit.dbc` off the patch chain at startup.
@@ -331,9 +334,18 @@ pub(super) struct WeaponVisualSrc<'w, 's> {
     // `Without<ItemObject>`: an item's store overlaps the unit indices, so a unit read of it
     // answers item fields.
     units: Query<'w, 's, (Option<&'static NetEntity>, &'static ObjectStore), Without<ItemObject>>,
+    wielded: Query<'w, 's, &'static super::Wielded>,
 }
 
 impl WeaponVisualSrc<'_, '_> {
+    /// The launcher's weapon test (`0x60a710`): the caster's ranged slot holds a bow, a thrown
+    /// weapon or a crossbow.
+    fn shoots_what_sticks(&self, caster: Entity) -> bool {
+        self.wielded
+            .get(caster)
+            .is_ok_and(|w| matches!(w.ranged, Some((super::ITEM_CLASS_WEAPON, 2 | 16 | 18))))
+    }
+
     /// The caster's ranged weapon's substitute `SpellVisual` id.
     fn caster(&mut self, caster: Entity) -> Option<u32> {
         let (net_entity, store) = self.units.get(caster).ok()?;
@@ -1208,6 +1220,8 @@ pub(super) fn route_cast_visuals(
                     weapon_visual: wv,
                     missile_sound: stages.missile_sound,
                     awaits_release,
+                    // `0x60a4ec`, then `0x60a500`.
+                    sticks: display.ranged_slot() && weapon_src.shoots_what_sticks(caster),
                 });
             }
         }

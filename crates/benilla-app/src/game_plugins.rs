@@ -969,12 +969,15 @@ pub(crate) mod schedule_tests {
     ///   too, meets the same way, none a host;
     /// - the minimap's draw (`minimap::emit_minimap`), which reads `QuestGiver`'s dialog statuses,
     ///   against `ui_panes::feed_character_panes`, which lends the call host, whose quest verbs
-    ///   write that window's cell and panel latches and never a status.
+    ///   write that window's cell and panel latches and never a status;
+    /// - the stuck missiles' seat (`entities::missile::tend_stuck_missiles`) against the nine
+    ///   systems that read a `RigPose` for a point on it: `RigPose::anchor_for` adds to the pose's
+    ///   anchor list, which only the pose's own compose walks, and moves no bone.
     ///
     /// Raising the ceiling is a claim that a new undeclared order is acceptable: make it with the
     /// reason read off the dump, or declare the order (`.after`, a set, a `chain`). A resource
     /// that commutes by construction belongs in [`Classes`].
-    const UPDATE_ACTIONABLE_CEILING: usize = 1_467;
+    const UPDATE_ACTIONABLE_CEILING: usize = 1_468;
     const UPDATE_ACTIONABLE_SLACK: usize = 40;
 
     fn ratchet(what: &str, n: usize, ceiling: usize, slack: usize) {
