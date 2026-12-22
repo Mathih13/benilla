@@ -406,6 +406,28 @@ pub(crate) fn build_markers(
         .collect()
 }
 
+/// One end of a weapon's `$WTT`/`$WTB` pair, in Bevy space.
+#[derive(Clone, Copy, Debug)]
+pub struct StringAnchor {
+    pub bone: u16,
+    /// The authored point in the model frame, where an unposed model has it.
+    pub point: Vec3,
+    /// The same point from the bone's pivot, as [`ModelMarker::offset`], for a posed bone.
+    pub offset: Vec3,
+}
+
+impl StringAnchor {
+    pub(crate) fn new((bone, position): (u16, [f32; 3]), pivots: &[Vec3]) -> Self {
+        let point = wow_to_bevy(position);
+        let pivot = pivots.get(bone as usize).copied().unwrap_or_default();
+        Self {
+            bone,
+            point,
+            offset: point - pivot,
+        }
+    }
+}
+
 /// A bone's stable [`AnimationTargetId`], shared by the clips' curves and the joint entities.
 pub fn bone_target_id(bone: u16) -> AnimationTargetId {
     AnimationTargetId::from_name(&Name::new(format!("benilla_bone_{bone}")))

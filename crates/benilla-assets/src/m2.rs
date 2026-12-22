@@ -65,9 +65,9 @@ pub struct M2Model {
     /// The whole camera table by raw index, for `SetCamera(n)`; an index past its end leaves the
     /// pane on the orthographic leg.
     pub cameras: Vec<PaneCamera>,
-    /// A bow's `$WTT`/`$WTB` string ends `[top, bottom]` as (bone, Bevy-space point), for the
-    /// string drawer `0x611ff0`.
-    pub string_anchors: Option<[(u16, Vec3); 2]>,
+    /// A weapon's `$WTT`/`$WTB` ends `[top, bottom]`, for the string drawer `0x611ff0` and the
+    /// swing trail `0x6c67f0`.
+    pub string_anchors: Option<[crate::model::StringAnchor; 2]>,
     /// The fishing pole's `$CCH` rod tip, Bevy space, where the line draw `0x61f780` starts.
     pub cch_marker: Option<Vec3>,
     /// The header's `GlobalModelFlags` (`+0x10`); bits `&3` conform the model to the ground
@@ -646,12 +646,8 @@ impl AssetLoader for M2ModelLoader {
             })
             .collect();
 
-        let string_anchors = benilla_formats::parse_m2_string_anchors(&bytes).map(|a| {
-            [
-                (a.top.0, wow_to_bevy(a.top.1)),
-                (a.bottom.0, wow_to_bevy(a.bottom.1)),
-            ]
-        });
+        let string_anchors = benilla_formats::parse_m2_string_anchors(&bytes)
+            .map(|a| [a.top, a.bottom].map(|end| crate::model::StringAnchor::new(end, &pivots)));
 
         let cch_marker = benilla_formats::parse_m2_cch_marker(&bytes).map(|(_, p)| wow_to_bevy(p));
 

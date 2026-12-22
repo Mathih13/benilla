@@ -7,6 +7,8 @@
 //! The tips are posed: `$BWP` plays BowPull (160) on the prop and `$BWR` returns it to Stand (0),
 //! so the markers ride limb bones that bend through the draw.
 
+use benilla_assets::StringAnchor;
+use benilla_world::rig_anim::RigPose;
 use bevy::prelude::*;
 
 use crate::creature_anim::NockLatch;
@@ -20,9 +22,16 @@ const HAND_ARROW: u16 = 0x23;
 pub(crate) struct Bowstring {
     /// The unit wearing the bow, which carries the HandArrow attach and the nock latch.
     pub(crate) owner: Entity,
-    /// The `$WTT` top and `$WTB` bottom anchors as `(bone, model-local offset)`.
-    pub(crate) top: (u16, Vec3),
-    pub(crate) bottom: (u16, Vec3),
+    /// The `$WTT` top and `$WTB` bottom anchors.
+    pub(crate) top: StringAnchor,
+    pub(crate) bottom: StringAnchor,
+}
+
+/// One limb tip in the world: on its posed bone when the prop flexes (`joints_root` is the prop),
+/// else at its rest point in the prop's rigid frame.
+fn limb_tip(end: StringAnchor, prop: &GlobalTransform, flex: Option<&RigPose>) -> Vec3 {
+    flex.and_then(|p| p.posed_point(prop, end.bone, end.offset))
+        .unwrap_or_else(|| prop.transform_point(end.point))
 }
 
 /// Draws every visible bow's string, tip to middle to tip, from this frame's joint frames.
@@ -31,13 +40,9 @@ fn draw_bowstrings(
         &Bowstring,
         &GlobalTransform,
         &InheritedVisibility,
-        Option<&benilla_world::rig_anim::RigPose>,
+        Option<&RigPose>,
     )>,
-    owners: Query<(
-        &BoneAttach,
-        &benilla_world::rig_anim::RigPose,
-        Has<NockLatch>,
-    )>,
+    owners: Query<(&BoneAttach, &RigPose, Has<NockLatch>)>,
     joints: Query<&GlobalTransform>,
     mut gizmos: Gizmos,
 ) {
@@ -47,14 +52,8 @@ fn draw_bowstrings(
         if !vis.get() {
             continue;
         }
-        // The prop's own pose when it flexes (`joints_root` is this entity); its rigid frame
-        // otherwise.
-        let tip = |(bone, offset): (u16, Vec3)| {
-            flex.and_then(|p| p.posed_point(prop, bone, offset))
-                .unwrap_or_else(|| prop.transform_point(offset))
-        };
-        let top = tip(bs.top);
-        let bottom = tip(bs.bottom);
+        let top = limb_tip(bs.top, prop, flex);
+        let bottom = limb_tip(bs.bottom, prop, flex);
         let middle = owners
             .get(bs.owner)
             .ok()
@@ -78,5 +77,61 @@ impl Plugin for BowstringPlugin {
             PostUpdate,
             draw_bowstrings.in_set(benilla_world::billboard::BillboardPlace),
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A bow at rest has its string on the limb tips the model authors, whether it is drawn from
+    /// its pose or rigid: the shipped bows' tip bones sit out on the limbs, off the origin.
+    #[test]
+    fn a_resting_bows_string_ends_at_its_limb_tips() {
+        use benilla_assets::{m2_url, M2Model};
+        let data = benilla_formats::wow_data_or_skip!();
+        let paths = [
+            "Item\\ObjectComponents\\Weapon\\Bow_1H_Standard_A_01.m2",
+            "Item\\ObjectComponents\\Weapon\\Bow_1H_Horde_A_01.m2",
+        ];
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins);
+        benilla_assets::register_mpq_source(&mut app, &data).expect("register mpq source");
+        app.add_plugins(bevy::asset::AssetPlugin::default());
+        app.init_asset::<Image>()
+            .init_asset::<Mesh>()
+            .init_asset::<bevy::mesh::skinning::SkinnedMeshInverseBindposes>()
+            .init_asset::<bevy::animation::AnimationClip>()
+            .init_asset::<bevy::animation::graph::AnimationGraph>();
+        benilla_assets::register_asset_loaders(&mut app);
+        let server = app.world().resource::<AssetServer>().clone();
+        let handles = paths.map(|p| server.load::<M2Model>(m2_url(p)));
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
+        while std::time::Instant::now() < deadline {
+            app.update();
+            let models = app.world().resource::<Assets<M2Model>>();
+            if handles.iter().all(|h| models.contains(h)) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        let prop = GlobalTransform::from_xyz(3.0, 2.0, 1.0);
+        for (path, handle) in paths.iter().zip(&handles) {
+            let models = app.world().resource::<Assets<M2Model>>();
+            let m2 = models
+                .get(handle)
+                .unwrap_or_else(|| panic!("{path} did not load"));
+            let ends = m2.string_anchors.unwrap_or_else(|| panic!("{path}: ends"));
+            let pose = RigPose::new(Entity::PLACEHOLDER, &m2.skeleton);
+            for end in ends {
+                assert_ne!(end.point, end.offset, "{path}: a tip bone off the origin");
+                let posed = limb_tip(end, &prop, Some(&pose));
+                let rigid = limb_tip(end, &prop, None);
+                assert!(
+                    posed.distance(rigid) < 1e-4,
+                    "{path}: {posed} posed, {rigid} rigid"
+                );
+            }
+        }
     }
 }
