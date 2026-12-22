@@ -792,6 +792,73 @@ pub(crate) fn resolve_body(
     resolve_passes(body, &mut q, disp, ms)
 }
 
+/// A lift's carrier push (`0x6343b0`) on the local player: its reference body swept from where it
+/// stands to `to` (Bevy), where the deck carries it ([`carrier_sweep`]). The travel a facet stops
+/// it after, `None` when it rides on.
+pub(super) fn carrier_push(
+    player: &mut Player,
+    world: &benilla_world::collision::WorldCollision<'_, '_>,
+    to: Vec3,
+) -> Option<f32> {
+    use benilla_assets::coords::bevy_to_wow;
+    shape_reference_body(player);
+    carrier_sweep(
+        &player.ref_body,
+        world,
+        bevy_to_wow(player.pos),
+        bevy_to_wow(to),
+    )
+}
+
+/// The carrier push's sweep (`0x6343b0`) for any carried body: `body`'s volume from `from` to `to`
+/// (WoW axes) against the world the push's class word lists
+/// ([`CARRIER_PUSH_CLASS`](benilla_world::collision::WorldCollision::CARRIER_PUSH_CLASS)), which
+/// holds no game object, so not the lift that carries the body. The travel when a facet stops the
+/// body (`0x6345cb`: the sweep's hit is not the list's count), a contact at the sweep's start
+/// included; `None` when it rides on: in the clear, over a world not loaded under the box
+/// (`0x634524`: the push returns after a failed query), or when the sweep itself fails.
+///
+/// Deviation: a failed sweep rides on, because the reference's push there is a stale read, not a
+/// contact: it never tests the sweep's return (`0x6345c3`), and the failure exit (`0x632c9c` →
+/// `0x632ca2`) leaves the hit slot holding the matrix pointer (`0x6345b6`), which it compares with
+/// the count (`0x6345c8`) and so pushes the rider off at the whole distance.
+pub(crate) fn carrier_sweep(
+    body: &benilla_collision::assemble::Body,
+    world: &benilla_world::collision::WorldCollision<'_, '_>,
+    from: [f32; 3],
+    to: [f32; 3],
+) -> Option<f32> {
+    let delta = [to[0] - from[0], to[1] - from[1], to[2] - from[2]];
+    let dist = (delta[0] * delta[0] + delta[1] * delta[1] + delta[2] * delta[2]).sqrt();
+    // `0x5f5fb3`: a move whose square is under 2^-20 carries nothing and sweeps no one.
+    if dist * dist < f32::from_bits(0x3580_0000) {
+        return None;
+    }
+    let mut swept = *body;
+    swept.st.pos = from;
+    let mut q = ReferenceWorld {
+        world,
+        mask: benilla_world::collision::WorldCollision::CARRIER_PUSH_CLASS,
+        facets: Default::default(),
+        water: None,
+    };
+    let u = [delta[0] / dist, delta[1] / dist, delta[2] / dist];
+    match benilla_collision::assemble::sweep_body(&swept, u, dist, &mut q)? {
+        (t, Some(_)) => Some(t),
+        (_, None) => None,
+    }
+}
+
+/// Where the carrier push stops a rider it carried from `from` toward `to` (one frame's axes)
+/// after `t` of the way: at the contact the sweep found.
+///
+/// Deviation: the stop lies along the deck's move in the world, because the reference's adds the
+/// world-frame `u·a` to the deck-local `+0x10` (`0x6345e3`-`0x63460d`), a frame mix-up that turns
+/// the stop by the deck's facing on a lift moving sideways; on a vertical lift the two agree.
+pub(crate) fn carrier_stop(from: Vec3, to: Vec3, t: f32) -> Vec3 {
+    from + (to - from).normalize_or_zero() * t
+}
+
 /// One sweep `0x632ba0` of the reference body straight down from the feet for `dist`: the travel
 /// and the facet normal (WoW axes, z up) it met, the travel `dist` with nothing met, or `None` when
 /// the world under the box is not loaded.
@@ -930,6 +997,39 @@ mod tests {
     use crate::player::CAPSULE_RADIUS;
     use avian3d::prelude::*;
     use bevy::ecs::system::RunSystemOnce;
+
+    /// A jump on a rising lift, carried each frame before the mover as `ride::carry` does: the
+    /// arc's anchor `+0x7c` lives in the transport's frame (`0x7c6620`), so the drop `0x7c6110`
+    /// measures from a carried anchor and the body keeps the deck's rise as well as its own arc.
+    #[test]
+    fn a_jump_on_a_rising_lift_keeps_rising_with_it() {
+        const RISE: f32 = 10.0;
+        let dt = 1.0 / 60.0;
+        let jump = |rise: f32| {
+            world_from_profile(&[(-50.0, -500.0), (50.0, -500.0)])
+                .world_mut()
+                .run_system_once(move |world: benilla_world::collision::WorldCollision| {
+                    let mut p = standing(Player::default());
+                    start_reference_fall(&mut p, JUMP_SPEED, 0, 0.0);
+                    p.vel_y = JUMP_SPEED;
+                    p.launch_vz = JUMP_SPEED;
+                    let mut deck_y = 0.0;
+                    for _ in 0..30 {
+                        deck_y += rise * dt;
+                        p.carry_to(p.pos + Vec3::Y * rise * dt);
+                        frame(&world, &mut p, Vec3::ZERO, false);
+                    }
+                    p.pos.y - deck_y
+                })
+                .unwrap()
+        };
+        let (still, rising) = (jump(0.0), jump(RISE));
+        assert!(still > 0.5, "half a second up the arc: {still}");
+        assert!(
+            (rising - still).abs() < 1.0e-3,
+            "above the rising deck, the same arc: {rising} against {still}"
+        );
+    }
 
     /// [`frame`] for the other test modules.
     pub(super) fn frame_for_tests(

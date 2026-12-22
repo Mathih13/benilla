@@ -332,12 +332,10 @@ pub(super) type TransportQuery<'w, 's> = Query<
         &'static crate::net::Guid,
         Option<&'static avian3d::prelude::ColliderAabb>,
         Option<&'static crate::transport::TransportVolume>,
+        // Whether its tick sweeps its riders (`0x6343b0`).
+        &'static crate::transport::Transport,
     ),
-    (
-        With<crate::transport::Transport>,
-        Without<Embodied>,
-        Without<FlyCam>,
-    ),
+    (Without<Embodied>, Without<FlyCam>),
 >;
 
 /// The stream focus's publish and the post-snap hold's release, which write the player's settle

@@ -854,7 +854,20 @@ pub(super) fn attach_entity_visuals(
                     } else {
                         RigidBody::Static
                     };
-                    commands.entity(entity).insert((body, col));
+                    let mut hull = commands.entity(entity);
+                    hull.insert((body, col));
+                    // A game object's mesh is listed under 0xf00000 alone: a door's by the
+                    // entity leg (`0x6abe7b`), a transport's M2 doodad def by its owner pair
+                    // (`0x6abcc7`). A transport's `.wmo` (types 11 and 15, `0x5f497f`,
+                    // `0x5f4984`) is an ordinary map object placement instead, which every
+                    // mover word lists (`0x6953e0` → `0x69545c`).
+                    let transport_type = stores
+                        .get(entity)
+                        .is_ok_and(|s| matches!(s.0.gameobject_type_id(), 11 | 15));
+                    let wmo = matches!(dm.map(|d| &d.handle), Some(ModelHandle::Wmo(_)));
+                    if !(wmo && transport_type) {
+                        hull.insert(benilla_world::collision::ObjectHull);
+                    }
                     // This lane bypasses the streamer's attach queue, so it stamps the collider
                     // set itself.
                     collider_epoch.bump();
@@ -1147,6 +1160,81 @@ mod tests {
         let lift = app.world().entity(lift);
         assert!(lift.contains::<VisualAttached>());
         assert!(!lift.contains::<UnloadedObjectDef>());
+    }
+
+    /// A game object's hull is a game object's to the world query (the entity leg `0x6abe60`, a
+    /// transport's doodad def `0x6abcc7`) unless it is a transport's `.wmo`, an ordinary map
+    /// object placement (`0x5f497f`, `0x6953e0`).
+    #[test]
+    fn a_game_objects_hull_is_marked_unless_a_transports_wmo() {
+        use benilla_world::collision::ObjectHull;
+        use bevy::ecs::system::RunSystemOnce;
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, AssetPlugin::default()))
+            .init_asset::<Image>()
+            .init_asset::<Mesh>()
+            .init_asset::<benilla_assets::materials::WowModelMaterial>()
+            .init_resource::<benilla_world::model_render::ModelMaterials>()
+            .init_resource::<super::super::corpse::BonesModels>()
+            .init_resource::<SkinComposites>()
+            .init_resource::<merge::MergedFormsCache>()
+            .init_resource::<benilla_world::doodad_anim::UvAnimMaterials>()
+            .init_resource::<benilla_world::doodad_anim::TintAnimMaterials>()
+            .init_resource::<benilla_world::mat_anim_table::MatAnimTable>()
+            .init_resource::<benilla_world::rig_palette::RigPalettes>()
+            .init_resource::<benilla_world::collision::ColliderEpoch>()
+            .insert_resource(CubeAssets {
+                mesh: Handle::default(),
+                player_mesh: Handle::default(),
+                player_mat: Handle::default(),
+                npc_mat: Handle::default(),
+            });
+        let hull = || {
+            avian3d::prelude::Collider::trimesh(vec![Vec3::ZERO, Vec3::X, Vec3::Z], vec![[0, 1, 2]])
+        };
+        let model = |handle| DisplayModel {
+            handle,
+            parts: Some(Vec::new()),
+            collider: Some(hull()),
+            ..super::super::display::empty_shell()
+        };
+        app.insert_resource(GameObjects {
+            catalog: benilla_formats::GameObjectCatalog::from_paths([]),
+            models: std::collections::HashMap::from([
+                (1u32, model(ModelHandle::M2(Handle::default()))),
+                (2u32, model(ModelHandle::Wmo(Handle::default()))),
+            ]),
+        });
+        let object = |display, type_id| {
+            (
+                NetEntity {
+                    kind: EntityKind::GameObject,
+                    display_id: Some(display),
+                    scale: 1.0,
+                },
+                ObjectStore(crate::go_templates::test_typed_fields(1, type_id)),
+            )
+        };
+        let m2 = app.world_mut().spawn(object(1, 11)).id();
+        let ship = app.world_mut().spawn(object(2, 15)).id();
+        let lift = app.world_mut().spawn(object(2, 11)).id();
+        let door = app.world_mut().spawn(object(2, 0)).id();
+        app.world_mut()
+            .run_system_once(attach_entity_visuals)
+            .expect("the build system runs");
+        for (e, marked, what) in [
+            (m2, true, "a lift's M2"),
+            (ship, false, "a ship's .wmo"),
+            (lift, false, "a lift's .wmo"),
+            (door, true, "a door's .wmo"),
+        ] {
+            let e = app.world().entity(e);
+            assert!(
+                e.contains::<avian3d::prelude::Collider>(),
+                "{what} hull collides"
+            );
+            assert_eq!(e.contains::<ObjectHull>(), marked, "{what} hull's marker");
+        }
     }
 
     /// A transport whose model's file failed to load counts as loaded, under the residency's

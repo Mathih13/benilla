@@ -29,7 +29,7 @@ A setting boots at the reference's default unless it is listed here (`docs/METHO
 
 Each entry is the first sentence of a `Deviation:` comment, linking to where it lives.
 
-- [benilla-app](#benilla-app): 259
+- [benilla-app](#benilla-app): 261
 - [benilla-assets](#benilla-assets): 5
 - [benilla-blp](#benilla-blp): 1
 - [benilla-collision](#benilla-collision): 3
@@ -215,6 +215,8 @@ Each entry is the first sentence of a `Deviation:` comment, linking to where it 
 - A settle hold is summed and sent once on release, without the push, because it stands in for the reference's blocking load (`0x694920`), not a refused substep, and lasts seconds. ([`src/player/movement_net.rs:511`](../crates/benilla-app/src/player/movement_net.rs#L511))
 - The surface is listed as one flat quad over the query box at the height the controller already answers (`water_floor`), not the liquid's own facets, because benilla queries liquid rather than sweeping it, and that height is what every other water rule here reads. ([`src/player/mover.rs:485`](../crates/benilla-app/src/player/mover.rs#L485))
 - At most `MAX_PASSES` passes, where the reference repeats until the time is spent, because a body whose speed changed on every pass without using time would hold the frame for good; the time then left is dropped. ([`src/player/mover.rs:714`](../crates/benilla-app/src/player/mover.rs#L714))
+- A failed sweep rides on, because the reference's push there is a stale read, not a contact: it never tests the sweep's return (`0x6345c3`), and the failure exit (`0x632c9c` → `0x632ca2`) leaves the hit slot holding the matrix pointer (`0x6345b6`), which it compares with the count (`0x6345c8`) and so pushes the rider off at the whole distance. ([`src/player/mover.rs:821`](../crates/benilla-app/src/player/mover.rs#L821))
+- The stop lies along the deck's move in the world, because the reference's adds the world-frame `u·a` to the deck-local `+0x10` (`0x6345e3`-`0x63460d`), a frame mix-up that turns the stop by the deck's facing on a lift moving sideways; on a vertical lift the two agree. ([`src/player/mover.rs:855`](../crates/benilla-app/src/player/mover.rs#L855))
 - The reference's blocking load (`0x694920`) waits out its reads before the frame goes on and has no such release; the timeout exists because without one a model that never loads would freeze our body for good. ([`src/player/state.rs:92`](../crates/benilla-app/src/player/state.rs#L92))
 - Root is not merged, because a bare pose unrooting us while the server still roots us streams motion into `CHEAT_TYPE_ROOT_MOVE`; vmangos keeps a rooted mover's root bit (`MovementHandler.cpp:1064`), so the reference's merge of it is a no-op anyway. ([`src/player/state.rs:169`](../crates/benilla-app/src/player/state.rs#L169))
 - Applied at arrival, because our own avatar has no motion to de-jitter; the reference routes it through the replay chain remotes use, which paces to the sender's cadence and can hold an early packet (up to 1000 ms in `net::motion`). A self-addressed stream, such as bursting anticheat snap-backs, would need that pacing. ([`src/player/wire_in.rs:536`](../crates/benilla-app/src/player/wire_in.rs#L536))

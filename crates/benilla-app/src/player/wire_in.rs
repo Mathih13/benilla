@@ -1381,7 +1381,7 @@ mod seat_tests {
                         Some((Vec3::new(-500.0, 0.0, 0.0), 0.0, 0)),
                         Some(seat),
                     );
-                    super::super::ride::carry(&mut player, &mut cam, &transports, &index);
+                    super::super::ride::carry(&mut player, &mut cam, &transports, &index, None);
                     let ride = player
                         .ride
                         .as_ref()

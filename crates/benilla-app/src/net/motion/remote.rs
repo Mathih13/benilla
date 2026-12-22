@@ -864,6 +864,64 @@ pub(in crate::net) fn fall_arc_step(
 }
 
 impl RemoteMotion {
+    /// A lift's carrier push stopping this rider (`0x6345e3`-`0x634631`), its position already
+    /// moved to the contact `at` (WoW): a fall from rest tried (`0x7c61c0`) and the transport left
+    /// (`0x617100(0, 0)`) whether it started or not. `word` is the mover's whole flags word, the
+    /// granted modes with the relayed; `deck_z` the deck's height, by which the leave maps a fall
+    /// start kept in the deck's frame out to the world (`0x7c6790` → `0x7c6620`). Returns whether
+    /// the fall started.
+    pub(crate) fn push_off_transport(
+        &mut self,
+        at: [f32; 3],
+        deck_z: f32,
+        speeds: MoveSpeeds,
+        word: u32,
+    ) -> bool {
+        self.wow_pos = at;
+        self.flags &= !move_flags::ON_TRANSPORT;
+        self.fall_start = self.fall_start.map(|f| FallHeight {
+            world_z: f.aboard.map_or(f.world_z, |(_, z)| z + deck_z),
+            aboard: None,
+        });
+        // The body was kept on the deck's frame, if at all: the next step rebuilds it here.
+        self.body = None;
+        if word & super::spline::FALL_REFUSED != 0 {
+            return false;
+        }
+        // `0x7c61f0(0)`: FALLING set, 0x200000 and 0x4000000 cleared, the clock and launch zeroed,
+        // the anchor at the current height; the speed `+0x84` kept along the held bits.
+        self.jump_xy_vel = self.walk_velocity(speeds, self.orientation);
+        self.flags = (self.flags & 0xfbdf_ffff) | move_flags::FALLING;
+        self.vertical_velocity = 0.0;
+        self.fall_start = Some(FallHeight {
+            world_z: at[2],
+            aboard: None,
+        });
+        true
+    }
+
+    /// A mover standing at `wow_pos` with no motion bits and no packets queued, for other
+    /// modules' tests.
+    #[cfg(test)]
+    pub(crate) fn standing_for_test(wow_pos: [f32; 3]) -> Self {
+        Self {
+            wow_pos,
+            orientation: 0.0,
+            flags: 0,
+            pitch: 0.0,
+            speed: 0.0,
+            vertical_velocity: 0.0,
+            jump_xy_vel: [0.0; 2],
+            fall_start: None,
+            pending: std::collections::VecDeque::new(),
+            relay: RelayChain::default(),
+            last_apply_ms: 0.0,
+            last_apply_pos: wow_pos,
+            fired_at_ms: None,
+            body: None,
+        }
+    }
+
     /// Whether a scheduled move applies at arrival: due by the movement clock the last tick
     /// stamped ([`MoveTick`]), and the queue empty. The due test (`@0x618dd2`) reads that clock,
     /// so a move whose fire-time is past it waits for this frame's tick (`0x618dde`, queued by

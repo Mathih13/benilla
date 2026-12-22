@@ -667,7 +667,7 @@ const HOVER_FALL_DROP: f32 = 1.0;
 const FOOT_RISE: f32 = 1.849_399;
 /// The mover flags that refuse a fall (`0x7c61c0` tests 0x203800 at `0x7c61d6`): swimming,
 /// falling, root and fixed height.
-const FALL_REFUSED: u32 = crate::creature_anim::move_flags::SWIMMING
+pub(super) const FALL_REFUSED: u32 = crate::creature_anim::move_flags::SWIMMING
     | crate::creature_anim::move_flags::FALLING
     | crate::creature_anim::move_flags::ROOT
     | crate::creature_anim::move_flags::FIXED_Z;
