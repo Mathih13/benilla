@@ -172,8 +172,8 @@ pub(crate) fn damage_color(
 
 /// The melee emitter split, `0x6243e0`'s branch order: victim states 2, 3, 5, 6, 7, 8 float their
 /// word whatever the damage; otherwise damage floats the bare number (category 2 on
-/// `HITINFO_CRITICALHIT 0x80`), and zero damage is the `ABSORB` word on `0x20`, `RESIST` on
-/// `0x40`, else `MISS` (`HITINFO_MISS` is never tested).
+/// `HITINFO_CRITICALHIT 0x80`), and zero damage is nothing on `0x1000` (`0x6244e1`), the `ABSORB`
+/// word on `0x20`, `RESIST` on `0x40`, else `MISS` (`HITINFO_MISS` is never tested).
 pub(crate) fn melee_text(hit_info: u32, victim_state: u32, damage: u32) -> Option<(u8, TextBody)> {
     let code = match victim_state {
         2 => 3, // DODGE
@@ -187,6 +187,11 @@ pub(crate) fn melee_text(hit_info: u32, victim_state: u32, damage: u32) -> Optio
             if damage > 0 {
                 let category = if hit_info & 0x80 != 0 { 2 } else { 0 };
                 return Some((category, TextBody::Literal(damage.to_string())));
+            }
+            // vmangos `HITINFO_SUPPRESS_MISS_TEXT`: the swing of a landed on-next-swing spell, whose
+            // damage has its own packet.
+            if hit_info & 0x1000 != 0 {
+                return None;
             }
             if hit_info & 0x20 != 0 {
                 10 // ABSORB, full; a partial one shows only the number
@@ -443,6 +448,26 @@ mod tests {
         assert_eq!(miss_word(11), Some(("REFLECT", 3)));
         assert_eq!(miss_word(0), None);
         assert_eq!(miss_word(12), None);
+    }
+
+    /// Hit info 0x1000 (`0x6244e1`) silences a swing that did no damage, and nothing before it: the
+    /// victim states' words and the damage number branch off first. vmangos sets it on the swing of
+    /// a landed on-next-swing spell, whose damage comes in `SMSG_SPELLNONMELEEDAMAGELOG`.
+    #[test]
+    fn a_landed_next_swing_spell_floats_no_miss() {
+        use TextBody::Word;
+        assert_eq!(melee_text(0x11302, 1, 0), None);
+        assert_eq!(melee_text(0x11102, 1, 0), None);
+        // Tested before ABSORB and RESIST, so it takes their words too.
+        assert_eq!(melee_text(0x1022, 1, 0), None);
+        assert_eq!(melee_text(0x1042, 1, 0), None);
+        // A number and a victim state's word stand under it.
+        assert_eq!(melee_text(0x1002, 1, 37), Some((0, n("37"))));
+        assert_eq!(melee_text(0x1000, 2, 0), Some((3, Word("DODGE"))));
+        assert_eq!(melee_text(0x1000, 3, 0), Some((3, Word("PARRY"))));
+        assert_eq!(melee_text(0x1000, 5, 0), Some((3, Word("BLOCK"))));
+        // A miss: state 0, and no 0x1000.
+        assert_eq!(melee_text(0x10010, 0, 0), Some((3, Word("MISS"))));
     }
 
     /// The `0x6128b0` B/K colour branch: self melee the row default, self spell gold, pet melee
