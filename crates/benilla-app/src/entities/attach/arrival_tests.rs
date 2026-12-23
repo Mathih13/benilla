@@ -453,3 +453,79 @@ fn crowd_main_thread_cost() {
         ms(t.elapsed())
     );
 }
+
+/// A new object fades in over two seconds unless its slot 26 says no (`0x613b04`), which a unit's
+/// does while it spawns or creeps (`0x5f1ee0`). A game object that takes its Spawn shows at once
+/// (`0x5f426d`): one created with update type 3, of an animated type, whose model has the clip.
+#[test]
+fn a_spawning_object_shows_at_once_and_any_other_fades_in() {
+    let Some(mut app) = app() else { return };
+    const PLAIN: u32 = 43;
+    let anims = |ids: &[u16]| {
+        let mut lookup = vec![0xffff; 160];
+        for (slot, &id) in ids.iter().enumerate() {
+            lookup[usize::from(id)] = slot as u16;
+        }
+        benilla_assets::ModelAnimations {
+            graph: Handle::default(),
+            clips: Vec::new(),
+            hand_close: [None, None],
+            playable_animation_lookup: Vec::new(),
+            animation_lookup: lookup,
+            global_bones: Vec::new(),
+            first_seq: None,
+            pose: Default::default(),
+        }
+    };
+    let model = |ids: &[u16]| DisplayModel {
+        is_character_body: false,
+        animations: Some(anims(ids)),
+        ..body_display(None)
+    };
+    app.world_mut().insert_resource(Creatures {
+        catalog: Default::default(),
+        models: HashMap::from([(BODY, model(&[0, 127]))]),
+    });
+    app.world_mut()
+        .insert_resource(super::super::GameObjects::for_test(
+            benilla_formats::GameObjectCatalog::from_paths([(BODY, "a.mdx"), (PLAIN, "b.mdx")]),
+            HashMap::from([(BODY, model(&[0, 145])), (PLAIN, model(&[0]))]),
+        ));
+    let mut fades = |kind, display, pairs: &[(u16, u32)], spawned: bool| {
+        let e = app
+            .world_mut()
+            .spawn((
+                NetEntity {
+                    kind,
+                    display_id: Some(display),
+                    scale: 1.0,
+                },
+                ObjectStore(ObjectFields::from_pairs(pairs)),
+                Transform::default(),
+                Visibility::default(),
+            ))
+            .id();
+        if spawned {
+            app.world_mut()
+                .entity_mut(e)
+                .insert(crate::net::SpawnCreate);
+        }
+        app.update();
+        assert!(built(&app, e));
+        app.world()
+            .entity(e)
+            .contains::<benilla_world::model_fade::UnitAppearFade>()
+    };
+    // UNIT_FIELD_FLAGS (46) and UNIT_FIELD_BYTES_1 (138).
+    let unit = EntityKind::Unit;
+    assert!(fades(unit, BODY, &[], false));
+    assert!(fades(unit, BODY, &[(46, 0x8)], false), "another flag");
+    assert!(!fades(unit, BODY, &[(46, 0x2)], false), "spawning");
+    assert!(!fades(unit, BODY, &[(138, 0x2 << 24)], false), "creeping");
+    // GAMEOBJECT_TYPE_ID (21): 16 a duel flag, 5 a type with no animation handler.
+    let go = EntityKind::GameObject;
+    assert!(!fades(go, BODY, &[(21, 16)], true), "a duel flag");
+    assert!(fades(go, BODY, &[(21, 16)], false), "only in view");
+    assert!(fades(go, PLAIN, &[(21, 16)], true), "no Spawn clip");
+    assert!(fades(go, BODY, &[(21, 5)], true), "no handler");
+}

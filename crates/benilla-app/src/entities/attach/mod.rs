@@ -221,6 +221,35 @@ struct RigBuild {
     slot: u16,
 }
 
+/// `UNIT_FIELD_FLAGS` bit `0x2`, `UNIT_FLAG_SPAWNING` in vmangos.
+const UNIT_FLAG_SPAWNING: u32 = 0x2;
+
+/// Whether a new object shows at once instead of over two seconds. The appear fade takes no time
+/// when the object's slot 26 says no (`0x613b04`): a unit's does while it is spawning or creeps
+/// (`0x5f1ee0`), a mount's with its rider's. A game object that takes its Spawn sets its alpha
+/// again, over 0 ms (`0x5f4259`-`0x5f426d`), so a duel flag comes down in full view.
+fn appears_at_once(
+    kind: EntityKind,
+    store: Option<&ObjectStore>,
+    spawned: bool,
+    anims: Option<&benilla_assets::ModelAnimations>,
+) -> bool {
+    let Some(ObjectStore(fields)) = store else {
+        return false;
+    };
+    match kind {
+        EntityKind::Unit | EntityKind::Player => {
+            fields.unit_flags() & UNIT_FLAG_SPAWNING != 0 || fields.unit_is_stealthed()
+        }
+        EntityKind::GameObject => {
+            spawned
+                && crate::go_anim::go_animates(fields.gameobject_type_id())
+                && anims.is_some_and(|a| a.owns(crate::go_anim::ANIM_SPAWN))
+        }
+        _ => false,
+    }
+}
+
 /// Attach a visual to each net entity without one, our own avatar included. The net bridge or the
 /// player controller owns the entity's transform; only its scale is set here.
 #[allow(clippy::type_complexity)]
@@ -237,6 +266,7 @@ pub(super) fn attach_entity_visuals(
             Has<crate::transport::TransportAnchor>,
             Option<&super::Arrival>,
             Has<super::live_display::ShownRebuild>,
+            Has<crate::net::SpawnCreate>,
         ),
         // A torn-down unit gets no model: the reference frees it at once (`0x464920`).
         (
@@ -304,6 +334,7 @@ pub(super) fn attach_entity_visuals(
         anchored,
         arrival,
         shown_rebuild,
+        spawned,
     ) in &pending
     {
         if dropped.contains(&entity) {
@@ -692,8 +723,14 @@ pub(super) fn attach_entity_visuals(
                 idle_aabb,
                 now,
                 // A fresh visual fades in; a rebuild (`Reattached`: a mount transition, a display
-                // swap) spawns steady.
-                fade: if reattached {
+                // swap) spawns steady, as does one that shows at once.
+                fade: if reattached
+                    || appears_at_once(
+                        net.kind,
+                        stores.get(mount_body.map_or(entity, |m| m.host)).ok(),
+                        spawned,
+                        dm.and_then(|m| m.animations.as_ref()),
+                    ) {
                     JoinedFade::Steady
                 } else {
                     JoinedFade::Pending {

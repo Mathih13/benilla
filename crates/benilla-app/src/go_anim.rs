@@ -38,7 +38,7 @@ const ANIM_DESPAWN: u16 = 157;
 
 /// `AnimationData.dbc` 145 Spawn, the one-shot channel's code 1, asked by a create hook with its
 /// spawn flag up (`0x5f7d5b` into `0x5f3820`).
-const ANIM_SPAWN: u16 = 145;
+pub(crate) const ANIM_SPAWN: u16 = 145;
 
 /// An animated GameObject's client-side state, tagged by [`crate::entities::attach`] in place of a
 /// creature's `AnimDriver`, and driven by [`drive_go_anim`].
