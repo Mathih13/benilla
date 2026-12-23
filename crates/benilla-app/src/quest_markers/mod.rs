@@ -26,6 +26,7 @@ mod query;
 use query::query_statuses;
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use bevy::prelude::*;
 
@@ -39,6 +40,7 @@ use crate::ui_quest::QuestGiver;
 use benilla_assets::m2_url;
 use benilla_assets::WorldAssets;
 use benilla_world::billboard::BillboardCard;
+use benilla_world::doodad_anim::MatAnim;
 use benilla_world::mesh_tag::spawn_tag;
 use bevy::mesh::MeshTag;
 
@@ -225,6 +227,13 @@ fn seat_is_stale(marker: &QuestMarkerRoot, seat_alive: bool, want: Option<u16>) 
     marker.seat.is_some() && (!seat_alive || (want.is_some() && want != marker.slot))
 }
 
+/// A marker batch's authored alpha, `colourAlpha × weight` (`0x707680`), on the sequence its seat
+/// plays: a `!` model's additive glow shell is authored at 0.4. The unit lane composes it into the
+/// part's tag, which opens on it.
+fn authored_alpha(anim: Option<&Arc<benilla_formats::AlphaAnim>>, seat: Entity) -> Option<MatAnim> {
+    anim.map(|anim| MatAnim::following(anim.clone(), seat))
+}
+
 /// Builds a marker once its M2 and its unit's [`BoneAttach`] have both loaded: the seat under the
 /// overhead joint with the `!` models' plain meshes, and the `?` models' cards under the root.
 /// Latches [`QuestMarkerRoot::no_anchor`] when the body has no overhead point.
@@ -325,7 +334,9 @@ fn build_markers(
             let Some(material) = mats.steady(sub, sub.texture.clone(), 0) else {
                 continue; // no shared light buffer yet
             };
-            match &sub.billboard {
+            let alpha = authored_alpha(sub.alpha_anim.as_ref(), seat);
+            let shown = alpha.as_ref().map_or(1.0, |a| a.current);
+            let part = match &sub.billboard {
                 Some(info) => {
                     let child = commands
                         .spawn((
@@ -336,7 +347,7 @@ fn build_markers(
                                     .unwrap_or_default(),
                             ),
                             MeshMaterial3d(material),
-                            MeshTag(spawn_tag(0, 1.0)),
+                            MeshTag(spawn_tag(0, shown)),
                             Transform::IDENTITY,
                             BillboardCard::new(info, Transform::IDENTITY)
                                 .with_seq_translation(seq_loop(info, ANIM_MARKER_LOW), arm_ms),
@@ -344,6 +355,7 @@ fn build_markers(
                         ))
                         .id();
                     commands.entity(root).add_child(child);
+                    child
                 }
                 None => {
                     // Plain geometry under the seat: the skinned twin on the host's palette rig
@@ -361,7 +373,7 @@ fn build_markers(
                         .spawn((
                             Mesh3d(mesh),
                             MeshMaterial3d(material),
-                            MeshTag(spawn_tag(marker_slot, 1.0)),
+                            MeshTag(spawn_tag(marker_slot, shown)),
                             Transform::IDENTITY,
                         ))
                         .id();
@@ -373,7 +385,11 @@ fn build_markers(
                         }
                     }
                     commands.entity(seat).add_child(child);
+                    child
                 }
+            };
+            if let Some(alpha) = alpha {
+                commands.entity(part).insert(alpha);
             }
         }
         // `RigFrame`: the host root is a rig inside the unit's anchor subtree, so re-seating the
@@ -560,6 +576,35 @@ mod tests {
             no_anchor: false,
             raised: None,
         }
+    }
+
+    /// The `!` models' glow shell: one weight key, 0.4, in every sequence. The part opens on it and
+    /// the unit lane, the marker tags' one alpha writer, keeps it.
+    #[test]
+    fn a_glow_shell_keeps_its_authored_alpha() {
+        let seat = Entity::from_raw_u32(1).expect("a valid entity id");
+        let shell = benilla_formats::AlphaAnim::new(vec![benilla_formats::AlphaSeq {
+            color: None,
+            weight: Some(benilla_formats::ScalarAnim {
+                period: 0.0,
+                step: false,
+                wrap: true,
+                gseq: false,
+                keys: vec![(0.0, 0.4)],
+            }),
+        }])
+        .map(Arc::new);
+        assert!(shell.is_some(), "the 0.4 weight is an animated alpha");
+
+        let alpha = authored_alpha(shell.as_ref(), seat).expect("the shell carries its alpha");
+        assert!((alpha.current - 0.4).abs() < 1e-6, "0.4, not full strength");
+        assert!(alpha.composes_unit_tag(), "or nothing writes the tag");
+        assert_eq!(alpha.host(), Some(seat), "on the marker's own sequence");
+
+        assert!(
+            authored_alpha(None, seat).is_none(),
+            "an opaque batch stays at full strength"
+        );
     }
 
     /// A mount keeps the rider's visual and so the seat, so only this comparison sees the slot
