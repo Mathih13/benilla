@@ -165,6 +165,11 @@ pub(super) fn run(
                 drv.gait = None;
             }
         }
+        // A Birth's flag (`[+0xd58] & 8`) claims the chain until its clip ends (`0x5fd05c`), against
+        // locomotion, a fall and every pose; only going underground again plays over it (`0x61282b`).
+        Mode::Exiting(select::Special::Pose(select::SUBMERGED), exit)
+            if special != Some(select::Special::Pose(select::SUBMERGED))
+                && !oneshot_finished(player, anims, exit, catalog) => {}
         Mode::Exiting(sp, exit) => {
             // Pose stand-ups only; a jump lands through `Mode::Land`.
             if let Some(next) = special {

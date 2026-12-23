@@ -27,9 +27,9 @@ use super::sheath::{
 };
 use super::{
     find_resolved, move_flags, AnimData, AnimDriver, AutoRepeatArmed, BaseAnimRecompute, CastHold,
-    CommittedSheath, DefenseAnim, EmoteAnim, Engaged, MovementState, NockLatch, Overlay,
-    OverlayFade, SheathRequest, SheathSwapMessage, StateKitPins, SwingImpact, SwingMessage,
-    SwingSlowdown, Wielded, WoundAnim,
+    CommittedSheath, DefenseAnim, EmoteAnim, Engaged, LastStandState, MovementState, NockLatch,
+    Overlay, OverlayFade, SheathRequest, SheathSwapMessage, StateKitPins, SwingImpact,
+    SwingMessage, SwingSlowdown, Wielded, WoundAnim,
 };
 
 mod grip;
@@ -284,6 +284,8 @@ pub(super) fn drive_animations(
             Option<&StateKitPins>,
             // The unit's `[+0xd40]`, which outlives this driver.
             &mut CommittedSheath,
+            // The unit's `[+0xc1c]`, which outlives it too.
+            &mut LastStandState,
             // An idle unit's fall, which the ground clamp plays and the selector reads as FALLING.
             Option<&crate::net::motion::spline::GroundClamped>,
         ),
@@ -486,6 +488,7 @@ pub(super) fn drive_animations(
             aura_nodes,
             state_pins,
             mut committed,
+            mut last_stand,
             clamped,
         ),
     ) in &mut units
@@ -563,6 +566,8 @@ pub(super) fn drive_animations(
         if movement.is_none() {
             mv.stand_state = store.map_or(0, |s| s.0.unit_stand_state());
         }
+        // Every pick stores it, a dead or mounted unit's too (`0x5fda75`), so those lose their Birth.
+        let last_stand = std::mem::replace(&mut last_stand.0, mv.stand_state);
         // No sit/sleep/kneel pose holds in the saddle (the standState leg's `[+0xdc]==0` gate,
         // `0x5fd550`).
         if mounted {
@@ -744,7 +749,19 @@ pub(super) fn drive_animations(
         };
         // The `0x5fd8b0` chain calls loot before standState, after the airborne freeze: a looting
         // unit kneels rather than sits, but still jumps.
-        let special = special.filter(|s| !(looting && matches!(s, select::Special::Pose(_))));
+        // Underground comes ahead of both, on a model that has the clip it asks for (`0x5fd0b8`):
+        // the hold, or on the way in Submerge, whose end asks for the hold untested (`0x5fc78c`).
+        const UNDERGROUND: select::Special = select::Special::Pose(select::SUBMERGED);
+        let special = special.filter(|&s| {
+            if s == UNDERGROUND {
+                anims.owns(select::SUBMERGE_HOLD)
+                    || (anims.owns(select::SUBMERGE)
+                        && (last_stand != select::SUBMERGED
+                            || drv.mode == Mode::Entering(UNDERGROUND)))
+            } else {
+                !(looting && matches!(s, select::Special::Pose(_)))
+            }
+        });
 
         // The stationary state-kit pin (`0x5fde80`): with no `[+0x9e8] & 0x20000f` bit (turning
         // and falling keep it), every play past `0x5fe2f0`'s lock and fast path plays the head
@@ -1245,6 +1262,56 @@ pub(super) fn drive_animations(
             && (mv.flags != drv.gait_flags || !matches!(drv.mode, Mode::Gait | Mode::Swing { .. }))
         {
             drv.interact_hold = false;
+        }
+
+        // ── Stand state 9 (`0x5fd050`), read against the last pick's state. Out of it a unit plays
+        // Birth, over whatever holds bone 0 (`0x612852`); its flag then holds the chain
+        // (`Mode::Exiting`). In it on the last pick as well, or on a model with no Submerge, a unit
+        // that is not yet in the pose takes the hold at once.
+        let in_pose = match drv.mode {
+            Mode::Entering(s) | Mode::Looping(s) | Mode::Swing { under: Some(s), .. } => {
+                s == UNDERGROUND
+            }
+            _ => false,
+        };
+        let stand_edge = if special == Some(UNDERGROUND) {
+            (!in_pose && (last_stand == select::SUBMERGED || !anims.owns(select::SUBMERGE)))
+                .then_some((select::SUBMERGE_HOLD, true, Mode::Looping(UNDERGROUND)))
+        } else if last_stand == select::SUBMERGED
+            && mv.stand_state != select::SUBMERGED
+            && !mounted
+            && kit_pin.is_none()
+            && anims.owns(select::BIRTH)
+        {
+            Some((
+                select::BIRTH,
+                false,
+                Mode::Exiting(UNDERGROUND, select::BIRTH),
+            ))
+        } else {
+            if in_pose {
+                drv.mode = Mode::Gait;
+                drv.gait = None;
+            }
+            None
+        };
+        if let Some((id, looping, mode)) = stand_edge {
+            let drv = &mut *drv;
+            play::play(
+                &mut drv.base_lock,
+                &mut tr,
+                &mut player,
+                anims,
+                id,
+                looping,
+                relaxed,
+                1.0,
+                catalog,
+                &mut rng,
+                &mut drv.loop_window,
+            );
+            drv.mode = mode;
+            drv.gait = None;
         }
 
         // ── The mode machine: the base track's decision.

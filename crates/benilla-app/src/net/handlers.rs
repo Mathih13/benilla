@@ -245,6 +245,7 @@ pub(crate) fn ends_its_packet(ev: &SessionEvent) -> bool {
         ev,
         SessionEvent::SavedAnswer { .. }
             | SessionEvent::ActivePlayerCreate(_)
+            | SessionEvent::SpawnedCreate(_)
             | SessionEvent::ObjectCreate { .. }
             | SessionEvent::ItemCreate { .. }
             | SessionEvent::ObjectValues { .. }

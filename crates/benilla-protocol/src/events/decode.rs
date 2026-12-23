@@ -1199,6 +1199,7 @@ fn decode_objects(first_pass: bool, objects: Vec<Object>) -> Vec<SessionEvent> {
                 }
             }
             Object::Create {
+                spawned,
                 guid,
                 object_type,
                 movement,
@@ -1208,6 +1209,7 @@ fn decode_objects(first_pass: bool, objects: Vec<Object>) -> Vec<SessionEvent> {
                 let active = movement
                     .active_player
                     .then_some(SessionEvent::ActivePlayerCreate(guid));
+                let spawned = spawned.then_some(SessionEvent::SpawnedCreate(guid));
                 let Some(create) = create_event(guid, object_type, movement, mask) else {
                     continue;
                 };
@@ -1217,12 +1219,12 @@ fn decode_objects(first_pass: bool, objects: Vec<Object>) -> Vec<SessionEvent> {
                         _ => NotifyBlock::ItemCreate,
                     };
                     if first_pass {
-                        first.extend(active);
+                        first.extend(active.into_iter().chain(spawned));
                         first.push(create);
                     }
                     second.push(SessionEvent::ObjectNotify { guid, block });
                 } else {
-                    second.extend(active);
+                    second.extend(active.into_iter().chain(spawned));
                     second.push(create);
                 }
             }

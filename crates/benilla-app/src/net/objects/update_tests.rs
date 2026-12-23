@@ -1631,3 +1631,37 @@ fn a_self_flagged_create_of_a_held_guid_moves_nothing() {
     assert_eq!(world.resource::<SelfGuid>().0, Some(ME));
     assert_eq!(ours(world), [ME]);
 }
+
+/// The create hook takes update type 3 as its spawn flag for a new object alone (`0x465254`,
+/// `0x465d79`): a unit starts from stand state 9 (`0x5fba5d`), a game object owes its Spawn
+/// (`0x5f7d5b`), a player neither (`0x5fba5b`).
+#[test]
+fn only_a_new_objects_type_3_create_flags_it_spawned() {
+    const CHEST: u64 = 0xF110_0000_0000_0009;
+    const SEEN: u64 = 0xF130_0000_1234_0002;
+    let mut app = client();
+    let world = app.world_mut();
+    let at = [1.0, 2.0, 3.0];
+    let made = |guid, kind| [SessionEvent::SpawnedCreate(guid), create(guid, kind, at)];
+    let mut events = Vec::new();
+    events.extend(made(MOB, EntityKind::Unit));
+    events.extend(made(CHEST, EntityKind::GameObject));
+    events.extend(made(BG_ME, EntityKind::Player));
+    events.extend(made(SEEN, EntityKind::Unit).into_iter().skip(1));
+    super::super::handlers::dispatch(world, super::wire(events));
+
+    let flags = |world: &World, guid| {
+        let e = world.entity(world.resource::<GuidIndex>().0[&guid]);
+        (
+            e.contains::<crate::creature_anim::LastStandState>(),
+            e.contains::<super::SpawnCreate>(),
+        )
+    };
+    assert_eq!(flags(world, MOB), (true, false));
+    assert_eq!(flags(world, CHEST), (false, true));
+    assert_eq!(flags(world, BG_ME), (false, false), "a player");
+    assert_eq!(flags(world, SEEN), (false, false), "type 2");
+
+    super::super::handlers::dispatch(world, super::wire(made(SEEN, EntityKind::Unit)));
+    assert_eq!(flags(world, SEEN), (false, false), "shown before");
+}

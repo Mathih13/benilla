@@ -29,6 +29,9 @@ pub enum Object {
     },
     /// `CREATE_OBJECT` or `CREATE_OBJECT2`, which share one wire shape.
     Create {
+        /// Update type 3, `CREATE_OBJECT2`, which the notify pass hands the create hook
+        /// (`0x465254`): the object came into the world, not only into view.
+        spawned: bool,
         guid: u64,
         object_type: ObjectType,
         movement: MovementBlock,
@@ -62,6 +65,7 @@ impl Object {
                 // only inside this type's own descriptor.
                 let mask = ObjectFields::read(r)?.into_created(object_type);
                 Object::Create {
+                    spawned: update_type == 3,
                     guid,
                     object_type,
                     movement,

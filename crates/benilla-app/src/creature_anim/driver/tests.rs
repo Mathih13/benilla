@@ -8,8 +8,8 @@ use benilla_assets::{AnimClip, ModelAnimations};
 use benilla_formats::{AnimDataCatalog, AnimEntry};
 
 use super::super::{
-    move_flags, AnimData, AnimDriver, CastHold, EmoteAnim, Engaged, MovementState, SheathRequest,
-    SheathSwapMessage, SwingMessage, Wielded, WoundAnim,
+    move_flags, AnimData, AnimDriver, CastHold, EmoteAnim, Engaged, LastStandState, MovementState,
+    SheathRequest, SheathSwapMessage, SwingMessage, Wielded, WoundAnim,
 };
 use super::drive_animations;
 use crate::names::type_flags::{DO_NOT_PLAY_WOUND_ANIM, MORE_AUDIBLE, NO_FACTION_TOOLTIP};
@@ -4979,3 +4979,187 @@ fn the_emote_player_skips_an_id_already_armed_but_plays_a_different_one() {
 }
 
 mod state_kit_pin;
+
+/// A unit's model for stand state 9: Stand, Run and `extra`, a real graph under it so clips end.
+fn burrower(app: &mut App, extra: &[u16], last: LastStandState, fields: ObjectFields) -> Entity {
+    use bevy::animation::graph::{AnimationGraph, AnimationGraphHandle};
+    use bevy::animation::AnimationClip;
+
+    let ids: Vec<u16> = [0, 5].iter().chain(extra).copied().collect();
+    let handles: Vec<_> = ids
+        .iter()
+        .map(|_| {
+            let mut c = AnimationClip::default();
+            c.set_duration(1.0);
+            app.world_mut()
+                .resource_mut::<Assets<AnimationClip>>()
+                .add(c)
+        })
+        .collect();
+    let (graph, nodes) = AnimationGraph::from_clips(handles);
+    let graph = app
+        .world_mut()
+        .resource_mut::<Assets<AnimationGraph>>()
+        .add(graph);
+    let model = ModelAnimations {
+        graph: graph.clone(),
+        clips: ids
+            .iter()
+            .zip(&nodes)
+            .map(|(&id, n)| clip(id, n.index() as u32, matches!(id, 0 | 5 | 202)))
+            .collect(),
+        animation_lookup: lookup(&ids),
+        ..caster_model()
+    };
+    app.world_mut()
+        .spawn((
+            model,
+            AnimationPlayer::default(),
+            AnimationTransitions::new(),
+            AnimationGraphHandle(graph),
+            AnimDriver::default(),
+            last,
+            crate::net::ObjectStore(fields),
+        ))
+        .id()
+}
+
+/// The id of the clip on bone 0.
+fn on_bone_0(app: &App, unit: Entity) -> Option<u16> {
+    let unit = app.world().entity(unit);
+    let node = unit.get::<AnimationTransitions>()?.get_main_animation()?;
+    let clips = &unit.get::<ModelAnimations>()?.clips;
+    clips.iter().find(|c| c.node == node).map(|c| c.anim_id)
+}
+
+/// `UNIT_FIELD_BYTES_1` (138), its low byte the stand state.
+const STAND_BYTES: u16 = 138;
+
+/// A unit created with update type 3 plays Birth on its first pick (`0x5fba5d`, `0x5fd095`), and
+/// nothing locomotion asks for cuts it (`0x5fd05c`); its end re-picks. One only streamed into view
+/// stands.
+#[test]
+fn a_spawned_unit_plays_its_birth_through() {
+    let mut app = app();
+    let seen = burrower(&mut app, &[127], LastStandState::default(), alive(&[]));
+    let born = burrower(&mut app, &[37, 127], LastStandState::SPAWNED, alive(&[]));
+    app.update();
+    assert_eq!(on_bone_0(&app, seen), Some(0), "control: only in view");
+    assert_eq!(on_bone_0(&app, born), Some(127));
+
+    app.world_mut().entity_mut(born).insert(MovementState {
+        flags: move_flags::FORWARD,
+        speed: 7.0,
+        ..Default::default()
+    });
+    advance(&mut app, 500);
+    app.update();
+    assert_eq!(on_bone_0(&app, born), Some(127), "running, mid-clip");
+    app.world_mut().entity_mut(born).insert(MovementState {
+        flags: move_flags::FORWARD | move_flags::FALLING,
+        speed: 7.0,
+        vertical_speed: 7.96,
+        ..Default::default()
+    });
+    app.update();
+    assert_eq!(on_bone_0(&app, born), Some(127), "jumping, mid-clip");
+    app.world_mut().entity_mut(born).insert(MovementState {
+        flags: move_flags::FORWARD,
+        speed: 7.0,
+        ..Default::default()
+    });
+    advance(&mut app, 600);
+    app.update();
+    app.update();
+    assert_eq!(on_bone_0(&app, born), Some(5), "the clip ended: the run");
+
+    // A new model rebuilds the driver; the unit's last state is its own.
+    app.world_mut()
+        .entity_mut(born)
+        .insert(AnimDriver::default());
+    app.update();
+    assert_eq!(on_bone_0(&app, born), Some(5), "no second Birth");
+}
+
+/// The resolver takes a Birth only on a model that has it (`0x5fd0b8`) and out of the saddle
+/// (`0x5fd076`), and death is ahead of it (`0x5fcff0`). The pick stores the live state in every
+/// case (`0x5fda75`), so it does not come late.
+#[test]
+fn a_dead_a_mounted_or_a_birthless_spawn_plays_none() {
+    let mut app = app();
+    /// `UNIT_FIELD_MOUNTDISPLAYID`.
+    const MOUNT: u16 = 133;
+    let spawned =
+        |app: &mut App, ids: &[u16], fields| burrower(app, ids, LastStandState::SPAWNED, fields);
+    let without = spawned(&mut app, &[], alive(&[]));
+    let corpse = spawned(&mut app, &[1, 127], ObjectFields::from_pairs(&[(22, 0)]));
+    let rider = spawned(&mut app, &[91, 127], alive(&[(MOUNT, 1)]));
+    app.update();
+    assert_eq!(on_bone_0(&app, without), Some(0));
+    assert_eq!(on_bone_0(&app, corpse), Some(1));
+    assert_eq!(on_bone_0(&app, rider), Some(91));
+
+    for unit in [corpse, rider] {
+        app.world_mut()
+            .entity_mut(unit)
+            .insert(crate::net::ObjectStore(alive(&[])));
+    }
+    for _ in 0..3 {
+        app.update();
+        assert_ne!(on_bone_0(&app, corpse), Some(127), "risen");
+        assert_ne!(on_bone_0(&app, rider), Some(127), "dismounted");
+    }
+}
+
+/// Stand state 9 plays Submerge (201) on the way in and holds 202 after it, moving or not; the way
+/// out is Birth (`0x61282b`, `0x612852`). A unit spawned underground has 9 as its last state, so it
+/// takes the hold at once (`0x5fd0a4`).
+#[test]
+fn an_underground_unit_submerges_holds_and_comes_up() {
+    let mut app = app();
+    let ids = [127, 201, 202];
+    let under = || crate::net::ObjectStore(alive(&[(STAND_BYTES, 9)]));
+    let unit = burrower(&mut app, &ids, LastStandState::default(), alive(&[]));
+    let spawned = burrower(&mut app, &ids, LastStandState::SPAWNED, under().0);
+    app.update();
+    assert_eq!(on_bone_0(&app, unit), Some(0));
+    assert_eq!(on_bone_0(&app, spawned), Some(202));
+
+    app.world_mut().entity_mut(unit).insert(under());
+    app.update();
+    assert_eq!(on_bone_0(&app, unit), Some(201));
+    app.world_mut().entity_mut(unit).insert(MovementState {
+        flags: move_flags::FORWARD,
+        speed: 7.0,
+        stand_state: 9,
+        ..Default::default()
+    });
+    advance(&mut app, 1100);
+    app.update();
+    app.update();
+    assert_eq!(on_bone_0(&app, unit), Some(202), "holds, though it moves");
+
+    app.world_mut()
+        .entity_mut(unit)
+        .insert(crate::net::ObjectStore(alive(&[])))
+        .remove::<MovementState>();
+    app.update();
+    assert_eq!(on_bone_0(&app, unit), Some(127));
+    advance(&mut app, 1100);
+    app.update();
+    app.update();
+    assert_eq!(on_bone_0(&app, unit), Some(0));
+
+    // The Crypt Lord has 201 alone: it goes down, then its next pick passes the state by.
+    let unit = burrower(&mut app, &[201], LastStandState::default(), under().0);
+    app.update();
+    assert_eq!(on_bone_0(&app, unit), Some(201));
+    advance(&mut app, 500);
+    app.update();
+    assert_eq!(on_bone_0(&app, unit), Some(201), "mid-clip");
+    advance(&mut app, 600);
+    for _ in 0..3 {
+        app.update();
+    }
+    assert_eq!(on_bone_0(&app, unit), Some(0));
+}

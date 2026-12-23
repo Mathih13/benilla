@@ -1019,9 +1019,38 @@ fn a_self_flagged_create_names_the_active_player_ahead_of_it() {
         update_shapes(&body),
         [
             format!("ActivePlayerCreate({own})"),
+            format!("SpawnedCreate({own})"),
             format!("create {own:#x}"),
+            "SpawnedCreate(42)".into(),
             "create 0x2a".into(),
             "end".into(),
         ]
     );
+}
+
+/// Update type 3 is the create hook's spawn flag (`0x465254`): its event goes just ahead of the
+/// create, in the pass that writes it, and a type 2 create has none.
+#[test]
+fn a_type_3_create_is_flagged_spawned_ahead_of_it() {
+    let body = |update_type: u8| {
+        let mut body = hx("0200000001");
+        for guid in [FIRST_SIX, 0x2A] {
+            let mut block = player_create(guid, 0x70);
+            assert_eq!(block[0], 3);
+            block[0] = update_type;
+            body.extend_from_slice(&block);
+        }
+        update_shapes(&body)
+    };
+    let spawned = |shapes: &[String]| -> Vec<String> {
+        let creates = |s: &&String| s.starts_with("create") || s.starts_with("SpawnedCreate");
+        shapes.iter().filter(creates).cloned().collect()
+    };
+    let flag = format!("SpawnedCreate({FIRST_SIX})");
+    let first = format!("create {FIRST_SIX:#x}");
+    assert_eq!(
+        spawned(&body(3)),
+        [&flag, &first, "SpawnedCreate(42)", "create 0x2a"]
+    );
+    assert_eq!(spawned(&body(2)), [&first, "create 0x2a"]);
 }

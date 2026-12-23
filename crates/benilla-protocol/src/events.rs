@@ -283,6 +283,10 @@ pub enum SessionEvent {
     /// its create: the reference takes its guid as the active player before the object exists,
     /// for a guid its lookup does not hold (`0x46623b`, `0x466245`, `0x466254`).
     ActivePlayerCreate(u64),
+    /// A create block of update type 3, just ahead of its create: the create hook of a new object
+    /// takes it as its spawn flag (`0x465254`), and a unit or a game object then plays its Birth or
+    /// Spawn.
+    SpawnedCreate(u64),
     /// A placed object entered view, its spawn identity decoded per object type.
     ObjectCreate {
         guid: u64,

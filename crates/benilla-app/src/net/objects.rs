@@ -32,7 +32,7 @@ mod arrival;
 mod item_deactivate;
 mod update;
 
-pub(crate) use update::{release_unheld, Listed, ReleasePending, Released};
+pub(crate) use update::{release_unheld, Listed, ReleasePending, Released, SpawnCreate};
 
 /// `SMSG_GAMEOBJECT_CUSTOM_ANIM` and `SMSG_GAMEOBJECT_DESPAWN_ANIM` (`0x5f8930`, `0x5f8990`): an
 /// event on the object's one-shot channel (`0x5f8c50`), armed at the packet so the hold its play

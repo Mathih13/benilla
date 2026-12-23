@@ -24,7 +24,7 @@ use bevy::prelude::*;
 use std::time::Duration;
 
 use crate::creature_anim::{advance_track, scan_events, AnimSoundEvent};
-use crate::net::{GuidIndex, ObjectStore};
+use crate::net::{GuidIndex, ObjectStore, SpawnCreate};
 use benilla_world::schedule::WorldStage;
 
 /// `GO_STATE_ACTIVE` (vmangos `GOState`): open, and passable.
@@ -35,6 +35,10 @@ const GO_STATE_READY: u32 = 1;
 /// `AnimationData.dbc` 157 Despawn, the one-shot channel's code 6 (`0x80b0e0[6]` = substate 12,
 /// `0x8607e4[12]` = 157): the object plays it once, then goes.
 const ANIM_DESPAWN: u16 = 157;
+
+/// `AnimationData.dbc` 145 Spawn, the one-shot channel's code 1, asked by a create hook with its
+/// spawn flag up (`0x5f7d5b` into `0x5f3820`).
+const ANIM_SPAWN: u16 = 145;
 
 /// An animated GameObject's client-side state, tagged by [`crate::entities::attach`] in place of a
 /// creature's `AnimDriver`, and driven by [`drive_go_anim`].
@@ -48,7 +52,7 @@ pub(crate) struct GoAnim {
     shown: Option<u32>,
     /// A pending one-shot (an `AnimationData.dbc` id) on the reference's one slot, fed by
     /// `0x5f8c50(GO, code)` (slot 15) through `0x80b0e0`: code 1 Spawn on an update type 3 create
-    /// (not built), 2..5 Custom0..3 from opcode `0xb3`, 6 Despawn from opcode `0x215`.
+    /// ([`crate::net::SpawnCreate`]), 2..5 Custom0..3 from opcode `0xb3`, 6 Despawn from opcode `0x215`.
     one_shot: Option<u16>,
     /// The armed transient substate (a motion, Custom0..3 or Despawn), the reference's one
     /// `[handler+0x10]` slot, which holds the object ([`GoAnim::holds`]);
@@ -392,8 +396,17 @@ fn resolve(prev: Option<u32>, cur: u32) -> Option<Play> {
 
 /// Caller 1, the wire (`0x5f89e0`): its edges store the state in the notify pass
 /// ([`GoAnim::set_wire_state`]); a machine the model brings later seeds from the descriptor.
-fn seed_wire_go_state(mut gos: Query<(&ObjectStore, &mut GoAnim), Added<GoAnim>>) {
-    for (store, mut anim) in &mut gos {
+fn seed_wire_go_state(
+    mut commands: Commands,
+    mut gos: Query<(Entity, &ObjectStore, &mut GoAnim, Has<SpawnCreate>), Added<GoAnim>>,
+) {
+    for (entity, store, mut anim, spawned) in &mut gos {
+        // The Spawn waits for the model (`[handler+0x280]`), then plays once: a later model does not
+        // replay it.
+        if spawned {
+            anim.one_shot = Some(ANIM_SPAWN);
+            commands.entity(entity).remove::<SpawnCreate>();
+        }
         // Absent is `0`, ACTIVE: vmangos omits zero fields.
         anim.state = Some(store.0.gameobject_state().unwrap_or(GO_STATE_ACTIVE));
     }
@@ -1299,6 +1312,37 @@ mod tests {
         advance(&mut app, 2700);
         app.update();
         assert!(!will_hold(&app, go), "the window ended: the hold drops");
+    }
+
+    /// A game object created with update type 3 plays its Spawn (145) once over its state's pose,
+    /// then the pose (`0x5f7d5b`); a rebuilt model does not replay it, a model without 145 plays
+    /// none (`0x5f424a`), and an object only streamed into view keeps its pose.
+    #[test]
+    fn a_spawned_object_plays_its_spawn_once() {
+        let first_ids = |ids: &[(u16, f32, u16)], spawned: bool| {
+            let (mut app, go) = crate_app(ids);
+            app.add_systems(PreUpdate, seed_wire_go_state);
+            let ready = benilla_protocol::ObjectFields::from_pairs(&[(14, GO_STATE_READY)]);
+            let mut e = app.world_mut().entity_mut(go);
+            e.insert(ObjectStore(ready));
+            if spawned {
+                e.insert(SpawnCreate);
+            }
+            app.update();
+            let first = armed(&app, go).map(|a| a.0);
+            advance(&mut app, 1100);
+            app.update();
+            app.update();
+            let then = armed(&app, go).map(|a| a.0);
+            app.world_mut().entity_mut(go).insert(GoAnim::default());
+            app.update();
+            (first, then, armed(&app, go).map(|a| a.0))
+        };
+        let shut = Some(ANIM_CLOSED);
+        let spawn = &[(145, 1.0, 0)];
+        assert_eq!(first_ids(spawn, true), (Some(145), shut, shut));
+        assert_eq!(first_ids(spawn, false), (shut, shut, shut), "in view");
+        assert_eq!(first_ids(&[], true), (shut, shut, shut), "no 145");
     }
 
     /// A model without 157 plays nothing, so nothing holds the object (`0x5f424a`), from the

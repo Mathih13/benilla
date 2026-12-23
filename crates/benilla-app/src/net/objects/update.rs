@@ -42,6 +42,7 @@ pub(super) fn register(app: &mut App) {
         .init_resource::<ObjectList>()
         .init_resource::<crate::target::OwedSelects>()
         .net_handler(K::ActivePlayerCreate, on_active_player_create)
+        .net_handler(K::SpawnedCreate, on_spawned_create)
         .net_handler(K::ObjectCreate, on_object_create)
         .net_handler(K::ItemCreate, on_item_create)
         .net_handler(K::ObjectValues, on_object_values)
@@ -66,6 +67,9 @@ pub(crate) struct UpdatePass {
     /// which the constructor clears (`0x613a6d`) and only the hook sets (`0x613af0`), is still
     /// clear (`0x614e90`).
     unshown: HashSet<u64>,
+    /// The objects this packet created with update type 3, the create hook's spawn flag
+    /// (`0x465254`).
+    spawned: HashSet<u64>,
     /// The objects this packet brought back, in order: the list at the manager's `+0xb0`, each
     /// linked at its tail (`0x4646ed`).
     reactivated: Vec<u64>,
@@ -96,6 +100,11 @@ impl ObjectList {
 /// block whose lookup finds it live clears it (`0x4645b2`).
 #[derive(Component)]
 pub(crate) struct ReleasePending;
+
+/// A game object whose create hook ran with the spawn flag (an update type 3 create), until its
+/// model comes and the Spawn one-shot is asked of it (`0x5f7d5b` into `0x5f3820`).
+#[derive(Component)]
+pub(crate) struct SpawnCreate;
 
 /// The display row a unit's records were resolved from (`+0xb34`, `0x60afb0`), which a new
 /// `UNIT_FIELD_DISPLAYID` is compared against (`0x60ae10`); `None` until its create hook resolves
@@ -295,6 +304,33 @@ fn on_active_player_create(
     };
     if let Some(&e) = index.0.get(&old) {
         commands.entity(e).remove::<super::super::SelfPlayer>();
+    }
+}
+
+/// What a create hook does with its spawn flag: a unit that is no player starts as if it left the
+/// ground (`0x5fba5b`, `0x5fba5d`), a game object plays its Spawn (`0x5f7d5b`).
+fn spawn_flag(sc: &mut Scene, guid: u64, kind: Created) {
+    let Some(&e) = sc.index.0.get(&guid) else {
+        return;
+    };
+    match kind {
+        Created::World(EntityKind::Unit) => {
+            sc.commands
+                .entity(e)
+                .insert(crate::creature_anim::LastStandState::SPAWNED);
+        }
+        Created::World(EntityKind::GameObject) => {
+            sc.commands.entity(e).insert(SpawnCreate);
+        }
+        _ => {}
+    }
+}
+
+/// A create block's update type 3, ahead of its create. Only a new object's hook reads it
+/// ([`create_hook`]); one shown before runs its field watches instead (`0x465d79`).
+fn on_spawned_create(In(ev): In<SessionEvent>, mut pass: ResMut<UpdatePass>) {
+    if let SessionEvent::SpawnedCreate(guid) = ev {
+        pass.spawned.insert(guid);
     }
 }
 
@@ -1139,6 +1175,7 @@ fn on_update_end(
         blocks,
         copies,
         mut unshown,
+        spawned,
         reactivated,
         ..
     } = std::mem::take(&mut *sc.pass);
@@ -1172,6 +1209,9 @@ fn on_update_end(
             Notify::Create { guid, kind } => {
                 if unshown.remove(&guid) {
                     create_hook(&mut sc, guid, kind, script.as_deref(), &mut arrival);
+                    if spawned.contains(&guid) {
+                        spawn_flag(&mut sc, guid, kind);
+                    }
                 } else {
                     let moved = copies.get(&guid).unwrap_or(&none);
                     let block = Notified::new(Sent::All, moved);

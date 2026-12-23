@@ -31,7 +31,7 @@ pub(crate) use objects::continue_refusal_walk;
 #[cfg(test)]
 pub(crate) use objects::wire;
 pub(crate) use objects::Listed;
-pub(crate) use objects::{release_unheld, ReleasePending};
+pub(crate) use objects::{release_unheld, ReleasePending, SpawnCreate};
 mod reputations;
 mod session;
 #[cfg(test)]

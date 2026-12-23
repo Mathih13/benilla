@@ -981,10 +981,21 @@ pub(crate) use spell_visual::{
     SpellVisuals,
 };
 
+/// The stand state a unit's base was last picked for, its `[+0xc1c]`: 0 from the constructor
+/// (`0x5fae56`), then the live one after every pick (`0x5fda75`). It outlives a rebuilt driver.
+#[derive(Component, Default)]
+pub(crate) struct LastStandState(u8);
+
+impl LastStandState {
+    /// The create hook's for an update type 3 create (`0x5fba5d`): underground, so the first pick
+    /// plays Birth.
+    pub(crate) const SPAWNED: Self = Self(select::SUBMERGED);
+}
+
 /// The per-unit animation state machine; `Transform` is required, its scale divides the rate, and
-/// so is the unit's [`CommittedSheath`], which outlives a rebuilt driver.
+/// so are the unit's [`CommittedSheath`] and [`LastStandState`], which outlive a rebuilt driver.
 #[derive(Component)]
-#[require(Transform, CommittedSheath)]
+#[require(Transform, CommittedSheath, LastStandState)]
 pub(crate) struct AnimDriver {
     mode: Mode,
     /// The targeted gait id, to cross-fade only on a change; `None` forces a fresh pick.
